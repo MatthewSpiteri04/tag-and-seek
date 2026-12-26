@@ -1,0 +1,29 @@
+{
+  "mode": "tag",
+  "duration_seconds": 10800,
+  "head_start_seconds": 300,
+  "host_approval": true,
+  "public_logs": false,
+  "starting_tokens": 3,
+  "active_count": 1,
+  "seeker_count": 1,
+  "initial_active": [0],
+  "seekers_visible": false,
+  "teams": [
+    {"name":"Flamingos","colour":7,"destination":"Victoria centre","lat":36.0444,"lon":14.2397},
+    {"name":"Waves","colour":6,"destination":"Marsalforn","lat":36.0717,"lon":14.2594}
+  ],
+  "scoring": {
+    "catch_enabled":true,"catch_points":5,
+    "time_enabled":true,"time_interval_seconds":300,"time_points":1,
+    "distance_enabled":true,"distance_max_points":40,"distance_step_m":250,"distance_deduction":1
+  },
+  "items":[
+    {"kind":"bonus","type_key":"hint","name":"Local knowledge","description":"Give the receiving team a hint for one challenge.","cost":1},
+    {"kind":"curse","type_key":"delay","name":"Coffee break","description":"At your next safe stop, wait two minutes before setting off.","cost":4}
+  ],
+  "challenges":[
+    {"type_key":"landmark","name":"Name the square","description":"Photograph a public square and enter its name as your answer.","reward":3},
+    {"type_key":"bus","name":"Next stop","description":"Photograph a stop sign and list two routes that serve it.","reward":2}
+  ]
+}

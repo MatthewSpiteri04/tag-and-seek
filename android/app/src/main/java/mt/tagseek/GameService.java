@@ -6,74 +6,255 @@ import android.content.*;
 import android.content.pm.PackageManager;
 import android.location.*;
 import android.os.*;
-import org.json.JSONObject;
 import java.util.concurrent.*;
+import org.json.JSONObject;
 
 public class GameService extends Service implements LocationListener {
-    static volatile boolean running=false;
-    private static final String CHANNEL="tagseek_tracking", ALERTS="tagseek_alerts";
-    private ScheduledExecutorService scheduler;
-    private LocationManager manager;
-    private volatile Location fix;
-    private volatile boolean active=false;
-    private Session session;
-    private PowerManager.WakeLock wake;
-    private String lastEvent="";
-    private long lastSentFix=-1;
-    private int lastSentRound=-1;
-    private NotificationManager notifications;
-    private final Handler main=new Handler(Looper.getMainLooper());
+  static volatile boolean running = false;
+  private static final String CHANNEL = "tagseek_tracking", ALERTS = "tagseek_alerts";
+  private ScheduledExecutorService scheduler;
+  private LocationManager manager;
+  private volatile Location fix;
+  private volatile boolean active = false;
+  private Session session;
+  private PowerManager.WakeLock wake;
+  private String lastEvent = "";
+  private long lastSentFix = -1;
+  private int lastSentRound = -1;
+  private NotificationManager notifications;
+  private final Handler main = new Handler(Looper.getMainLooper());
 
-    @Override public void onCreate(){super.onCreate();session=new Session(this);notifications=getSystemService(NotificationManager.class);notifications.createNotificationChannel(new NotificationChannel(CHANNEL,"Game location service",NotificationManager.IMPORTANCE_LOW));notifications.createNotificationChannel(new NotificationChannel(ALERTS,"Role changes",NotificationManager.IMPORTANCE_HIGH));}
-    @Override public int onStartCommand(Intent intent,int flags,int startId){
-        if(intent!=null&&"STOP".equals(intent.getAction())){stopSelf();return START_NOT_STICKY;}
-        if(running)return START_NOT_STICKY;
-        if(!session.joined()||checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)!=PackageManager.PERMISSION_GRANTED){stopSelf();return START_NOT_STICKY;}
+  @Override
+  public void onCreate() {
+    super.onCreate();
+    session = new Session(this);
+    notifications = getSystemService(NotificationManager.class);
+    notifications.createNotificationChannel(
+        new NotificationChannel(
+            CHANNEL, "Game location service", NotificationManager.IMPORTANCE_LOW));
+    notifications.createNotificationChannel(
+        new NotificationChannel(ALERTS, "Role changes", NotificationManager.IMPORTANCE_HIGH));
+  }
+
+  @Override
+  public int onStartCommand(Intent intent, int flags, int startId) {
+    if (running) return START_NOT_STICKY;
+    if (!session.joined()
+        || checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)
+            != PackageManager.PERMISSION_GRANTED) {
+      stopSelf();
+      return START_NOT_STICKY;
+    }
+    try {
+      startForeground(21, notification("Getting your GPS position…"));
+      running = true;
+      active = true;
+      PowerManager power = (PowerManager) getSystemService(POWER_SERVICE);
+      wake = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "TagSeek:game");
+      wake.setReferenceCounted(false);
+      wake.acquire(24 * 60 * 60 * 1000L);
+      manager = (LocationManager) getSystemService(LOCATION_SERVICE);
+      for (String provider :
+          new String[] {LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER})
         try {
-            startForeground(21, notification("Getting your GPS position…"));running=true;active=true;
-            PowerManager power=(PowerManager)getSystemService(POWER_SERVICE);wake=power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"TagSeek:game");wake.setReferenceCounted(false);wake.acquire(24*60*60*1000L);
-            manager=(LocationManager)getSystemService(LOCATION_SERVICE);
-            for(String provider:new String[]{LocationManager.GPS_PROVIDER,LocationManager.NETWORK_PROVIDER})try{if(manager.isProviderEnabled(provider)){manager.requestLocationUpdates(provider,3000,0,this);Location old=manager.getLastKnownLocation(provider);if(old!=null)onLocationChanged(old);}}catch(Exception ignored){}
-            scheduler=Executors.newSingleThreadScheduledExecutor();scheduler.scheduleWithFixedDelay(this::tick,0,2,TimeUnit.SECONDS);
-            return START_NOT_STICKY;
-        }catch(Exception e){session.error("Could not start GPS: "+e.getMessage());stopSelf();return START_NOT_STICKY;}
+          {
+            manager.requestLocationUpdates(provider, 3000, 0, this);
+            Location old = manager.getLastKnownLocation(provider);
+            if (old != null) onLocationChanged(old);
+          }
+        } catch (Exception ignored) {
+        }
+      scheduler = Executors.newSingleThreadScheduledExecutor();
+      scheduler.scheduleWithFixedDelay(this::tick, 0, 2, TimeUnit.SECONDS);
+      return START_NOT_STICKY;
+    } catch (Exception e) {
+      session.error("Could not start GPS: " + e.getMessage());
+      stopSelf();
+      return START_NOT_STICKY;
     }
-    @Override public void onLocationChanged(Location location){
-        if(location==null||!location.hasAccuracy()||location.getAccuracy()<=0)return;
-        long age=System.currentTimeMillis()-location.getTime();if(age>35000||age< -10000)return;
-        Location old=fix;
-        if(old==null||location.getTime()-old.getTime()>12000||location.getAccuracy()<=old.getAccuracy()+20||System.currentTimeMillis()-old.getTime()>15000)fix=new Location(location);
+  }
+
+  @Override
+  public void onLocationChanged(Location location) {
+    if (location == null || !location.hasAccuracy() || location.getAccuracy() <= 0) return;
+    long age = System.currentTimeMillis() - location.getTime();
+    if (age > 35000 || age < -10000) return;
+    Location old = fix;
+    if (old == null
+        || location.getTime() - old.getTime() > 12000
+        || location.getAccuracy() <= old.getAccuracy() + 20
+        || System.currentTimeMillis() - old.getTime() > 15000) fix = new Location(location);
+  }
+
+  @Override
+  public void onProviderDisabled(String provider) {}
+
+  @Override
+  public void onProviderEnabled(String provider) {}
+
+  @Override
+  public void onStatusChanged(String p, int s, Bundle b) {}
+
+  private Notification notification(String status) {
+    PendingIntent open =
+        PendingIntent.getActivity(
+            this,
+            0,
+            new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+    return new Notification.Builder(this, CHANNEL)
+        .setContentTitle("Tag & Seek · GPS active")
+        .setContentText(status)
+        .setSmallIcon(android.R.drawable.ic_menu_mylocation)
+        .setContentIntent(open)
+        .setOngoing(true)
+        .setOnlyAlertOnce(true)
+        .build();
+  }
+
+  private void tick() {
+    try {
+      if (!active) return;
+      if (!session.joined()) {
+        main.post(this::stopSelf);
+        return;
+      }
+      String base = session.base(), code = session.code(), token = session.token();
+      JSONObject prior = session.state();
+      int round = prior.optInt("role_epoch", 0);
+      String path = "/rooms/" + code;
+      Location l = fix;
+      JSONObject result;
+      if (!prior.optString("phase").equals("ending")
+          && l != null
+          && System.currentTimeMillis() - l.getTime() < 35000
+          && (lastSentFix != l.getTime() || lastSentRound != round)) {
+        JSONObject data = new JSONObject();
+        data.put("lat", l.getLatitude());
+        data.put("lon", l.getLongitude());
+        data.put("accuracy", l.getAccuracy());
+        data.put("captured_at", l.getTime());
+        data.put("role_epoch", round);
+        result = Api.call(base, "POST", path + "/location", token, data);
+        lastSentFix = l.getTime();
+        lastSentRound = round;
+      } else result = Api.call(base, "GET", path + "/state", token, null);
+      if (!active) return;
+      session.save(token, result);
+      String phase = result.optString("phase");
+      JSONObject event = result.optJSONObject("event");
+      String eventId = event != null ? event.optString("id") : "";
+      if (!lastEvent.isEmpty()
+          && !eventId.equals(lastEvent)
+          && event != null
+          && (!phase.equals("lobby") || prior.optInt("round") != result.optInt("round"))) {
+        PendingIntent open =
+            PendingIntent.getActivity(
+                this,
+                2,
+                new Intent(this, MainActivity.class),
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        notifications.notify(
+            22,
+            new Notification.Builder(this, ALERTS)
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentTitle("Tag & Seek")
+                .setContentText(event.optString("text"))
+                .setStyle(new Notification.BigTextStyle().bigText(event.optString("text")))
+                .setContentIntent(open)
+                .setAutoCancel(true)
+                .build());
+      }
+      PendingIntent details =
+          PendingIntent.getActivity(
+              this,
+              3,
+              new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+              PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+      org.json.JSONArray reviews = result.optJSONArray("review_claims");
+      if (reviews != null) {
+        for (int i = 0; i < reviews.length(); i++) {
+          JSONObject review = reviews.getJSONObject(i);
+          String id = review.getString("id");
+          if (session.p.getBoolean("notified" + id, false)) continue;
+          session.p.edit().putBoolean("notified" + id, true).apply();
+          if (!review.optBoolean("can_vote")) continue;
+          notifications.notify(
+              id,
+              23,
+              new Notification.Builder(this, ALERTS)
+                  .setSmallIcon(android.R.drawable.ic_menu_camera)
+                  .setContentTitle("Catch photo ready")
+                  .setContentText("Tap to review before the five-minute deadline.")
+                  .setTimeoutAfter(
+                      Math.max(1000, review.getLong("expires_at") - result.getLong("server_time")))
+                  .setContentIntent(details)
+                  .setAutoCancel(true)
+                  .build());
+        }
+      }
+      org.json.JSONArray alerts = result.optJSONArray("alerts"),
+          oldAlerts = prior.optJSONArray("alerts");
+      if (alerts != null)
+        for (int index = oldAlerts == null ? 0 : oldAlerts.length();
+            index < alerts.length();
+            index++) {
+          String text = alerts.getJSONObject(index).getString("text");
+          notifications.notify(
+              100 + index,
+              new Notification.Builder(this, ALERTS)
+                  .setSmallIcon(android.R.drawable.ic_dialog_alert)
+                  .setContentTitle("Player eliminated")
+                  .setContentIntent(details)
+                  .setContentText(text)
+                  .setStyle(new Notification.BigTextStyle().bigText(text))
+                  .setAutoCancel(true)
+                  .build());
+        }
+      lastEvent = eventId;
+      String myRole = result.optString("role");
+      boolean runner = myRole.equals("runner") || myRole.equals("hider");
+      String role = result.optString("mode").equals("hide") ? "hider" : "runner";
+      String status =
+          phase.equals("lobby")
+              ? "Lobby " + code + " · waiting"
+              : phase.equals("ending")
+                  ? "Game ended · reviewing photos"
+                  : phase.equals("head_start")
+                      ? (runner ? "Grace period — no catches" : "Seeker — wait for grace")
+                      : runner ? "You are the " + role : "You are a seeker";
+      notifications.notify(21, notification(status));
+      if ("finished".equals(phase)
+          || "cancelled".equals(phase)
+          || myRole.equals("eliminated")
+          || myRole.equals("survived")) main.post(this::stopSelf);
+    } catch (Exception e) {
+      if (!active) return;
+      session.error(e.getMessage());
+      notifications.notify(21, notification("Server may be starting · retrying"));
+      if (e instanceof Api.Failure
+          && (((Api.Failure) e).status == 401 || ((Api.Failure) e).status == 404))
+        main.post(this::stopSelf);
     }
-    @Override public void onProviderDisabled(String provider){} @Override public void onProviderEnabled(String provider){} @Override public void onStatusChanged(String p,int s,Bundle b){}
-    private Notification notification(String status){
-        PendingIntent open=PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
-        PendingIntent stop=PendingIntent.getService(this,1,new Intent(this,GameService.class).setAction("STOP"),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
-        return new Notification.Builder(this,CHANNEL).setContentTitle("Tag & Seek · GPS active").setContentText(status).setSmallIcon(android.R.drawable.ic_menu_mylocation).setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true).addAction(new Notification.Action.Builder(null,"Stop tracking",stop).build()).build();
-    }
-    private void tick(){
-        try{
-            if(!active)return;
-            if(!session.joined()){main.post(this::stopSelf);return;}
-            String base=session.base(),code=session.code(),token=session.token();JSONObject prior=session.state();int round=prior.optInt("role_epoch",0);
-            String path="/rooms/"+code; Location l=fix;JSONObject result;
-            if(!prior.optString("phase").equals("ending")&&l!=null&&System.currentTimeMillis()-l.getTime()<35000&&(lastSentFix!=l.getTime()||lastSentRound!=round)){
-                JSONObject data=new JSONObject();data.put("lat",l.getLatitude());data.put("lon",l.getLongitude());data.put("accuracy",l.getAccuracy());data.put("captured_at",l.getTime());data.put("role_epoch",round);
-                result=Api.call(base,"POST",path+"/location",token,data);lastSentFix=l.getTime();lastSentRound=round;
-            }else result=Api.call(base,"GET",path+"/state",token,null);
-            if(!active)return;
-            session.save(token,result);String phase=result.optString("phase");JSONObject event=result.optJSONObject("event");String eventId=event!=null?event.optString("id"):"";
-            if(!lastEvent.isEmpty()&&!eventId.equals(lastEvent)&&event!=null&&(!phase.equals("lobby")||prior.optInt("round")!=result.optInt("round"))){
-                PendingIntent open=PendingIntent.getActivity(this,2,new Intent(this,MainActivity.class),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
-                notifications.notify(22,new Notification.Builder(this,ALERTS).setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle("Tag & Seek").setContentText(event.optString("text")).setStyle(new Notification.BigTextStyle().bigText(event.optString("text"))).setContentIntent(open).setAutoCancel(true).build());
-            }
-            lastEvent=eventId;
-            String myRole=result.optString("role");boolean runner=myRole.equals("runner")||myRole.equals("hider");
-            String role=result.optString("mode").equals("hide")?"hider":"runner";
-            String status=phase.equals("lobby")?"Lobby "+code+" · waiting":phase.equals("ending")?"Game ended · reviewing photos":phase.equals("head_start")?(runner?"Grace period — no catches":"Seeker — wait for grace"):runner?"You are the "+role:"You are a seeker";
-            notifications.notify(21,notification(status));
-            if("finished".equals(phase)||"cancelled".equals(phase)||myRole.equals("eliminated")||myRole.equals("survived"))main.post(this::stopSelf);
-        }catch(Exception e){if(!active)return;session.error(e.getMessage());notifications.notify(21,notification("Server may be starting · retrying"));if(e instanceof Api.Failure&&(((Api.Failure)e).status==401||((Api.Failure)e).status==404))main.post(this::stopSelf);}
-    }
-    @Override public void onDestroy(){active=false;running=false;if(scheduler!=null)scheduler.shutdownNow();if(manager!=null)try{manager.removeUpdates(this);}catch(Exception ignored){} if(wake!=null&&wake.isHeld())wake.release();stopForeground(STOP_FOREGROUND_REMOVE);super.onDestroy();}
-    @Override public IBinder onBind(Intent intent){return null;}
+  }
+
+  @Override
+  public void onDestroy() {
+    active = false;
+    running = false;
+    if (scheduler != null) scheduler.shutdownNow();
+    if (manager != null)
+      try {
+        manager.removeUpdates(this);
+      } catch (Exception ignored) {
+      }
+    if (wake != null && wake.isHeld()) wake.release();
+    stopForeground(STOP_FOREGROUND_REMOVE);
+    super.onDestroy();
+  }
+
+  @Override
+  public IBinder onBind(Intent intent) {
+    return null;
+  }
 }
