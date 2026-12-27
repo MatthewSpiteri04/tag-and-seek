@@ -136,7 +136,8 @@ class ChallengeConfig(ConfigModel):
 
 
 class CreateRoom(ConfigModel):
-    host_approval: bool = True
+    # Accept legacy presets. Challenge rewards are always immediate.
+    host_approval: bool = Field(default=False, deprecated=True)
     public_logs: bool = False
     player: str = Field(default="Host", min_length=1, max_length=24)
     mode: Literal["tag", "hide"]
@@ -148,6 +149,7 @@ class CreateRoom(ConfigModel):
     head_start_seconds: int = Field(default=300, ge=0, le=86400)
     ends_at: int = Field(gt=0)
     seekers_visible: bool = False
+    share_destinations: bool = False
     zone: ZoneConfig | None = None
     scoring: ScoreConfig = Field(default_factory=ScoreConfig)
     starting_tokens: int = Field(default=0, ge=0, le=100000)
@@ -193,12 +195,6 @@ class ChallengeSubmit(BaseModel):
     photo: str | None = Field(default=None, max_length=300000)
     challenge: int = Field(ge=0, le=23)
     note: str = Field(default="", max_length=500)
-
-
-class ChallengeDecision(BaseModel):
-    team: int = Field(ge=0, le=MAX_TEAMS - 1)
-    challenge: int = Field(ge=0, le=23)
-    accept: bool
 
 
 @app.middleware("http")
@@ -272,6 +268,7 @@ def add_member(t, name):
         name=name,
         token=secrets.token_urlsafe(32),
         id=secrets.token_hex(8),
+        offline=False,
         fix=None,
         last=0,
         away=None,
@@ -282,7 +279,8 @@ def add_member(t, name):
 
 
 def live(t):
-    return [m for m in t["members"] if not m["out"]]
+    # Keep disconnected players eligible to reconnect behind teammates with GPS.
+    return sorted((m for m in t["members"] if not m["out"]), key=lambda m: m["offline"])
 
 
 def check_member(m):
@@ -290,7 +288,7 @@ def check_member(m):
         fail(403, "You were eliminated.")
 
 
-def monitor(r, current):
+def monitor(r, current, leaving=None):
     changed = False
     for i, t in enumerate(r["teams"]):
         if t["role"] == "eliminated":
@@ -299,8 +297,14 @@ def monitor(r, current):
         lead = members[0]
         for m in members:
             reason = None
-            if current - m["last"] >= 600000:
-                reason = "no valid GPS for 10 minutes"
+            if m is leaving:
+                reason = "left the game"
+            elif current - m["last"] >= 600000:
+                if not m["offline"]:
+                    m.update(offline=True, fix=None, away=None)
+                    event(r, f"{m['name']} ({t['name']}) offline after 10 minutes without GPS.")
+                    r["alerts"].append(r["event"])
+                continue
             elif m is not lead and not lead["out"]:
                 a, b = lead["fix"], m["fix"]
                 if (
@@ -324,7 +328,7 @@ def monitor(r, current):
                 event(r, text)
                 r["alerts"].append(r["event"])
                 changed = True
-        if lead["out"]:
+        if lead["out"] or lead is not live(t)[0]:
             remaining = live(t)
             if remaining:
                 for m in remaining:
@@ -738,20 +742,10 @@ def advance(r, current):
 
 def economy_view(r, me):
     own = r["teams"][me]
-    # Keep the action queue small. The separate evidence feed includes every attempt.
-    claims = []
-    for i, t in enumerate(r["teams"]):
-        if i == me or me == 0:
-            for attempt in t["challenge_claims"].values():
-                if i != me and attempt["status"] != "pending":
-                    continue
-                summary = {
-                    key: attempt[key]
-                    for key in ("team", "challenge", "status", "id", "image")
-                }
-                if me == 0 and attempt["status"] == "pending":
-                    summary["note"] = attempt["note"]
-                claims.append(summary)
+    claims = [
+        {key: attempt[key] for key in ("team", "challenge", "status", "id", "image")}
+        for attempt in own["challenge_claims"].values()
+    ]
     return {
         "tokens": own["tokens"],
         "items": r["items"],
@@ -776,6 +770,8 @@ def view(r, me, member):
     team_data = []
     for i, t in enumerate(r["teams"]):
         sc = score(r, t, current)
+        members = live(t)
+        leader = members[0] if members else None
         team_data.append(
             dict(
                 index=i,
@@ -785,8 +781,9 @@ def view(r, me, member):
                 members=[
                     dict(
                         name=m["name"],
-                        leader=bool(live(t)) and m is live(t)[0],
+                        leader=m is leader,
                         out=m["out"],
+                        offline=m["offline"],
                         ready=fresh_position(m["fix"], current),
                     )
                     for m in t["members"]
@@ -818,7 +815,7 @@ def view(r, me, member):
         alerts=r["alerts"],
         logs=visible,
         public_logs=r["public_logs"],
-        host_approval=r["host_approval"],
+        latest_update=r["updates"][-1] if r["updates"] else None,
         update_count=len(r["updates"]),
         revision=sum(1 for u in r["updates"] if u["status"] != "pending"),
         code=r["code"],
@@ -842,8 +839,14 @@ def view(r, me, member):
         server_time=current,
         scoring=r["scoring"],
         seekers_visible=r["seekers_visible"],
+        share_destinations=r["share_destinations"],
+        other_destinations=[
+            dict(index=i, name=t["name"], colour=t["colour"],
+                 destination=t["destination"], lat=t["lat"], lon=t["lon"])
+            for i, t in enumerate(r["teams"]) if i != me
+        ] if r["share_destinations"] else [],
         destination=(
-            {k: own[k] for k in ("destination", "lat", "lon")}
+            {k: own[k] for k in ("destination", "lat", "lon", "colour")}
             if r["mode"] == "tag"
             else None
         ),
@@ -1070,7 +1073,6 @@ def create(data: CreateRoom):
         member = add_member(teams[0], data.player)
         r = dict(
             public_logs=data.public_logs,
-            host_approval=data.host_approval,
             logs=[],
             alerts=[],
             updates=[],
@@ -1096,6 +1098,7 @@ def create(data: CreateRoom):
             stopped_at=0,
             scoring=data.scoring.model_dump(),
             seekers_visible=data.seekers_visible and data.mode == "tag",
+            share_destinations=data.share_destinations and data.mode == "tag",
             distance_finalized=False,
             deadline_survivors={},
             zone_stage_index=-1,
@@ -1226,6 +1229,13 @@ def location(code: str, data: Position, authorization: AUTH = None):
             return view(r, me, member)
         if data.accuracy > MAX_ACCURACY or data.captured_at < current - FRESH_MS:
             return view(r, me, member)
+        if member["offline"]:
+            member["offline"] = False
+            event(r, f"{member['name']} ({t['name']}) reconnected.")
+            if member is live(t)[0]:
+                for teammate in live(t):
+                    teammate["away"] = None
+                t["outside_since"] = None
         member.update(last=current, fix=dict(data.model_dump(), updated_at=current))
         if member is not live(t)[0]:
             return view(r, me, member)
@@ -1461,40 +1471,9 @@ def submit_challenge(code: str, data: ChallengeSubmit, authorization: AUTH = Non
             **task,
         )
         t["challenge_claims"][data.challenge] = entry
-        if not r["host_approval"]:
-            resolve(entry, "approved", "Automatic")
-            t["tokens"] += task["reward"]
-        event(
-            r,
-            f"{t['name']} submitted {task['name']} ({entry['status']}).",
-            [me, 0] if r["host_approval"] else [me],
-        )
-        return view(r, me, member)
-
-
-@app.post("/rooms/{code}/challenges/decision")
-def challenge_decision(code: str, data: ChallengeDecision, authorization: AUTH = None):
-    with LOCK:
-        r = room_for(code)
-        me, member = authenticate(r, authorization)
-        advance(r, now())
-        if me != 0 or member["out"]:
-            fail(403, "Only a current host can review challenge submissions.")
-        if (
-            r["phase"] != "playing"
-            or data.team >= len(r["teams"])
-            or data.challenge >= len(r["challenges"])
-        ):
-            fail(409, "Challenge review is unavailable.")
-        t = r["teams"][data.team]
-        p = t["challenge_claims"].get(data.challenge)
-        if not p or p["status"] != "pending":
-            fail(409, "This challenge is not pending.")
-        resolve(p, "approved" if data.accept else "rejected", member["name"])
-
-        event(r, f"{t['name']} / {p['name']} {p['status']}.", [0, data.team])
-        if data.accept:
-            t["tokens"] += r["challenges"][data.challenge]["reward"]
+        resolve(entry, "approved", "Automatic")
+        t["tokens"] += task["reward"]
+        event(r, f"{t['name']} completed {task['name']} (+{task['reward']} tokens).", [me])
         return view(r, me, member)
 
 
@@ -1511,16 +1490,9 @@ def leave(code: str, authorization: AUTH = None):
                 t["members"][0]["fix"] if t["members"] else None
             )
             event(r, f"{member['name']} left {t['name']}.")
-        elif r["phase"] == "playing" and (member["out"] or len(live(t)) > 1):
-            if not member["out"]:
-                member.update(out="left", fix=None)
-                t["position"] = t["last_position"] = live(t)[0]["fix"]
-                for teammate in live(t):
-                    teammate["away"] = None
-                event(r, f"{member['name']} left {t['name']}.")
-        elif r["phase"] == "lobby" or (
-            r["phase"] == "playing" and t["role"] not in ("eliminated", "survived")
-        ):
+        elif r["phase"] == "playing" and not member["out"]:
+            monitor(r, now(), leaving=member)
+        elif r["phase"] == "lobby":
             r["phase"] = "cancelled"
             r["expires_at"] = now() + 12 * 60 * 60 * 1000
             r["stopped_at"] = min(now(), r["ends_at"])

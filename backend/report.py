@@ -88,10 +88,7 @@ def render(r, teams):
                 14,
                 True,
             ),
-            line(
-                "Challenge approval   "
-                + ("Host" if r["host_approval"] else "Automatic")
-            ),
+            line("Challenge rewards   Immediate"),
             Spacer(1, 8),
         ]
         for t in teams:

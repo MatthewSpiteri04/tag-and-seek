@@ -398,7 +398,7 @@ class GameTests(unittest.TestCase):
         self.time += 14000
         self.assertEqual(self.state(0)["winning_teams"], [0, 1])
 
-    def test_economy_purchase_send_and_host_challenge(self):
+    def test_economy_purchase_send_and_automatic_challenge(self):
         self.setup_room(
             starting_tokens=3,
             items=[
@@ -424,25 +424,10 @@ class GameTests(unittest.TestCase):
             200,
         )
         self.assertEqual(self.state(2)["economy"]["challenge_claims"], [])
-        self.assertEqual(
-            self.post(
-                2, "/challenges/decision", {"team": 1, "challenge": 0, "accept": True}
-            ).status_code,
-            403,
-        )
-        self.assertEqual(
-            self.post(
-                0, "/challenges/decision", {"team": 1, "challenge": 0, "accept": True}
-            ).status_code,
-            200,
-        )
         self.assertEqual(self.state(1)["economy"]["tokens"], 8)
-        self.assertEqual(
-            self.post(
-                0, "/challenges/decision", {"team": 1, "challenge": 0, "accept": True}
-            ).status_code,
-            409,
-        )
+        self.assertEqual(self.state(2)["latest_update"]["status"], "approved")
+        self.assertEqual(self.post(1, "/challenges/submit", {"challenge": 0}).status_code, 409)
+        self.assertEqual(self.state(1)["economy"]["tokens"], 8)
         self.assertEqual(self.post(1, "/shop/buy", {"item": 0}).status_code, 200)
         self.assertEqual(self.state(1)["economy"]["tokens"], 4)
         self.assertEqual(
@@ -482,11 +467,15 @@ class GameTests(unittest.TestCase):
         self.time += 30000
         self.assertEqual(self.state(0)["phase"], "cancelled")
 
-    def test_leave_cancels(self):
+    def test_leave_withdraws_only_that_team(self):
         self.setup_room()
         self.start()
+        self.live()
         self.post(1, "/leave")
-        self.assertEqual(self.state(0)["phase"], "cancelled")
+        self.assertEqual(self.state(0)["phase"], "playing")
+        self.assertEqual(self.state(1)["role"], "eliminated")
+        self.post(0, "/leave")
+        self.assertEqual(self.state(2)["phase"], "finished")
 
 
 if __name__ == "__main__":

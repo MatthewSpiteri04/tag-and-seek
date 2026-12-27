@@ -36,6 +36,36 @@ class V5(base.unittest.TestCase):
     def get(self, i, url):
         return self.client.get(self.path(url), headers=self.headers(i))
 
+    def test_private_destinations_by_default(self):
+        self.setup_room()
+        self.start()
+        self.live()
+        state = self.state(0)
+        self.assertEqual(state["other_destinations"], [])
+        self.assertNotIn("Finish 2", str(state))
+        self.assertEqual(state["destination"]["colour"], state["teams"][0]["colour"])
+
+    def test_shared_destinations_for_every_role(self):
+        self.setup_room(share_destinations=True)
+        self.start()
+        self.live()
+        for me in range(self.n):
+            state = self.state(me)
+            goals = state["other_destinations"]
+            self.assertEqual([g["index"] for g in goals], [i for i in range(self.n) if i != me])
+            for goal in goals:
+                i = goal["index"]
+                self.assertEqual(goal["colour"], state["teams"][i]["colour"])
+                self.assertEqual(goal["destination"], f"Finish {i+1}")
+                self.assertAlmostEqual(goal["lat"], 40.74 + i * 0.001)
+
+    def test_hide_never_shares_destinations(self):
+        self.setup_room(mode="hide", share_destinations=True)
+        state = self.state(0)
+        self.assertFalse(state["share_destinations"])
+        self.assertIsNone(state["destination"])
+        self.assertEqual(state["other_destinations"], [])
+
     def test_share(self):
         self.setup_room(host_approval=False, challenges=[TASK], items=[ITEM])
         self.member(1)
@@ -112,10 +142,26 @@ class V5(base.unittest.TestCase):
             self.send(i)
         self.assertEqual(self.state(1)["role"], "runner")
         self.time += 1
-        self.assertEqual(self.state(1)["role"], "eliminated")
+        self.assertTrue(self.state(1)["teams"][1]["members"][0]["offline"])
         self.assertTrue(self.state(4)["teams"][1]["members"][1]["leader"])
         self.assertEqual(self.state(4)["role"], "runner")
         self.assertIn("10 minutes", str(self.state(0)["alerts"]))
+        self.time += 1000
+        self.send(1)
+        self.assertTrue(self.state(4)["teams"][1]["members"][0]["leader"])
+
+    def test_disconnect_only_runner(self):
+        self.setup_room(active=1, seekers=1)
+        self.start()
+        self.live()
+        self.time += 599000
+        self.send(1)
+        self.time += 2000
+        self.assertEqual(self.state(1)["phase"], "playing")
+        self.assertTrue(self.state(0)["teams"][0]["members"][0]["offline"])
+        self.send(0)
+        self.assertEqual(self.state(0)["role"], "runner")
+        self.assertTrue(self.state(0)["teams"][0]["gps_ready"])
 
     def test_timeout_sweep(self):
         self.setup_room()
@@ -125,7 +171,13 @@ class V5(base.unittest.TestCase):
         main.advance(main.ROOMS[self.code], self.time)
         s = self.state(0)
         self.assertEqual(len(s["alerts"]), 4)
-        self.assertEqual(s["winning_teams"], [])
+        self.assertEqual(s["phase"], "playing")
+        self.time += 1000
+        self.assertEqual(self.send(0).status_code, 200)
+        restored = self.state(0)
+        self.assertEqual(restored["role"], "runner")
+        self.assertFalse(restored["teams"][0]["members"][0]["offline"])
+        self.assertTrue(restored["teams"][0]["members"][0]["ready"])
 
     def test_veto(self):
         self.setup_room()
@@ -148,7 +200,7 @@ class V5(base.unittest.TestCase):
             "/challenges/submit",
             dict(challenge=0, note="Ġgantija & Għarb", photo=base.PHOTO),
         )
-        self.post(0, "/challenges/decision", dict(team=1, challenge=0, accept=True))
+        self.assertEqual(self.state(0)["latest_update"]["status"], "approved")
         key = self.claim(2, 0)
         for i in [0, 1, 3]:
             self.decision(i, key)
