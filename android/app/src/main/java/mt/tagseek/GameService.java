@@ -204,7 +204,7 @@ public class GameService extends Service implements LocationListener {
               100 + index,
               new Notification.Builder(this, ALERTS)
                   .setSmallIcon(android.R.drawable.ic_dialog_alert)
-                  .setContentTitle("Player eliminated")
+                  .setContentTitle("Player status")
                   .setContentIntent(details)
                   .setContentText(text)
                   .setStyle(new Notification.BigTextStyle().bigText(text))

@@ -83,13 +83,13 @@ class V5(base.unittest.TestCase):
         self.assertEqual(
             self.post(1, "/challenges/submit", dict(challenge=0)).status_code, 409
         )
-        self.post(1, "/shop/buy", dict(item=0))
-        self.assertEqual(self.state(4)["economy"]["tokens"], 5)
-        self.assertEqual(
-            self.post(4, "/shop/use", dict(item=0, target=2)).status_code, 200
-        )
-        self.assertNotIn("Freeze", str(self.state(3)["logs"]))
-        self.assertIn("Freeze", str(self.state(2)["logs"]))
+        self.assertEqual(self.post(1, "/cards/draw", dict(method="draw")).status_code, 200)
+        self.assertEqual(self.state(4)["economy"]["tokens"], 1)
+        offer = self.state(4)["economy"]["offer"]
+        pick = dict(offer=offer["id"], slot=0)
+        self.assertEqual(self.post(4, "/cards/pick", pick).status_code, 200)
+        self.assertEqual(self.post(1, "/cards/pick", pick).status_code, 409)
+        self.assertEqual(self.state(1)["economy"]["inventory"][0]["name"], offer["cards"][0]["name"])
         self.assertEqual(
             self.get(3, "/updates").json()["entries"][0]["note"], "Marsamxett"
         )
@@ -99,7 +99,7 @@ class V5(base.unittest.TestCase):
         self.start()
         self.live()
         self.post(1, "/shop/buy", dict(item=0))
-        self.assertIn("Freeze", str(self.state(3)["logs"]))
+        self.assertNotIn("Freeze", str(self.state(3)["logs"]))
 
     def test_stray(self):
         self.setup_room(challenges=[TASK])

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import cards
 import asyncio
 import base64
 import binascii
@@ -24,7 +25,7 @@ DAY = 86_400_000
 FRESH_MS = 45_000
 MAX_ACCURACY = 100.0
 CATCH_RADIUS = 150.0
-WIN_RADIUS = 100.0
+WIN_RADIUS = 20.0
 PHOTO_MAX_BYTES = 225_000
 PHOTO_TIMEOUT_MS = 300_000
 PHOTO_BUDGET = 12_000_000
@@ -65,7 +66,7 @@ async def lifespan(_app):
             await task
 
 
-app = FastAPI(title="Tag & Seek", version="5.0.0", lifespan=lifespan)
+app = FastAPI(title="Tag & Seek", version="5.1.0", lifespan=lifespan)
 
 
 def random_code():
@@ -135,6 +136,19 @@ class ChallengeConfig(ConfigModel):
     reward: int = Field(ge=1, le=100000)
 
 
+class TicketPrices(ConfigModel):
+    bus: int = Field(default=5, ge=0, le=100000)
+    tram: int = Field(default=5, ge=0, le=100000)
+    metro: int = Field(default=5, ge=0, le=100000)
+    train: int = Field(default=10, ge=0, le=100000)
+
+
+class TicketAction(ConfigModel):
+    quoted_price: int | None = Field(default=None, ge=0)
+    mode: Literal["bus", "tram", "metro", "train", "walk", "car", "ferry"]
+    action: Literal["buy", "activate", "select"]
+
+
 class CreateRoom(ConfigModel):
     # Accept legacy presets. Challenge rewards are always immediate.
     host_approval: bool = Field(default=False, deprecated=True)
@@ -152,6 +166,9 @@ class CreateRoom(ConfigModel):
     share_destinations: bool = False
     zone: ZoneConfig | None = None
     scoring: ScoreConfig = Field(default_factory=ScoreConfig)
+    spin_price: int = Field(default=5, ge=1, le=100000)
+    draw_price: int = Field(default=5, ge=1, le=100000)
+    ticket_prices: TicketPrices = Field(default_factory=TicketPrices)
     starting_tokens: int = Field(default=0, ge=0, le=100000)
     items: list[ItemConfig] = Field(default_factory=list, max_length=24)
     challenges: list[ChallengeConfig] = Field(default_factory=list, max_length=24)
@@ -183,11 +200,24 @@ class CatchDecision(BaseModel):
     accept: bool
 
 
-class ItemPurchase(BaseModel):
-    item: int = Field(ge=0, le=23)
+class Draw(ConfigModel):
+    method: Literal["spin", "draw"]
 
 
-class ItemUse(ItemPurchase):
+class Pick(ConfigModel):
+    offer: str
+    slot: int = Field(ge=0, le=1)
+
+
+class CurseAction(ConfigModel):
+    uid: str
+    action: Literal["start", "complete", "photo"]
+    photo: str | None = Field(default=None, max_length=300000)
+
+
+class UseCard(ConfigModel):
+    curse_id: str | None = None
+    name: str
     target: int = Field(ge=0, le=MAX_TEAMS - 1)
 
 
@@ -300,6 +330,8 @@ def monitor(r, current, leaving=None):
             if m is leaving:
                 reason = "left the game"
             elif current - m["last"] >= 600000:
+                if transport(t, current) == "metro":
+                    continue
                 if not m["offline"]:
                     m.update(offline=True, fix=None, away=None)
                     event(r, f"{m['name']} ({t['name']}) offline after 10 minutes without GPS.")
@@ -426,6 +458,14 @@ def score(r, t, current):
 
 def set_role(r, index, role, current, protected_until=0):
     t = r["teams"][index]
+    if role == "runner" and t["inventory"].get("Quick Escape"):
+        cards.consume(t, "Quick Escape")
+        protected_until = min(r["ends_at"], current + r["head_start_seconds"] * 1500)
+        cards.record(r, index, index, cards.DECK["Quick Escape"], current, "Triggered")
+    t["curses"] = [c for c in t["curses"] if c[r["mode"]] in ("any", role)]
+    for name in list(t["timers"]):
+        if cards.DECK[name][r["mode"]] not in ("any", role):
+            del t["timers"][name]
     if t["active_since"] is not None:
         t["active_ms"] = active_ms(r, t, current)
     t["active_since"] = playing_time(r, current) if role == active_role(r) else None
@@ -456,6 +496,8 @@ def distance_scores(r, current):
 
 
 def clear_game(r):
+    r["bytes"] -= sum(len(p["photo"]) for p in r["card_photos"].values())
+    r["card_photos"].clear()
     for entry in r["updates"]:
         if entry["status"] == "pending":
             resolve(entry, "unresolved")
@@ -671,6 +713,23 @@ def finalize_deadline(r, current):
 
 
 def advance(r, current):
+    if r["phase"] == "playing":
+        cards.expire(r, current)
+        for i in indices(r, "hider"):
+            team = r["teams"][i]
+            if not fresh(team, current):
+                continue
+            for c in list(team["curses"]):
+                if c["name"] != "Tick Tock":
+                    continue
+                pos, zone = team["position"], r["zone"]
+                ns = "North" if pos["lat"] >= zone["lat"] else "South"
+                ew = "east" if (pos["lon"] - zone["lon"]) % 360 < 180 else "west"
+                for seeker in indices(r, "seeker"):
+                    cards.record(r, i, seeker, dict(cards.DECK["Tick Tock"],
+                                 description=f"{team['name']} was in the {ns}-{ew} quarter."),
+                                 current, "Zone quarter")
+                team["curses"].remove(c)
     if r["phase"] == "lobby" and current >= r["ends_at"]:
         r["phase"] = "cancelled"
         clear_game(r)
@@ -733,14 +792,65 @@ def advance(r, current):
             continue
         if t["outside_since"] is None:
             t["outside_since"] = current
-        if current - t["outside_since"] >= z[
-            "remove_seconds"
-        ] * 1000 and not pending_for(r, idx):
+            t["extra_seconds"] = 0
+        if current - t["outside_since"] >= (z["remove_seconds"] + t["extra_seconds"]) * 1000 and not pending_for(r, idx):
             resolve_hider(r, idx, "remained outside the zone", current)
     finish_hide_if_done(r, current)
 
 
-def economy_view(r, me):
+TICKET_MS = 30 * 60_000
+# Review thresholds in km/h, not vehicle classifications.
+SPEED_LIMITS = {"walk": 25, "tram": 95, "bus": 125, "metro": 150, "train": 400, "car": 160, "ferry": 100}
+
+
+def transport(t, current):
+    mode = t["transport"]
+    if mode != "walk" and (current < t["timers"].get("Golden Ticket", 0)
+                           or current < t["tickets"].get(mode, {}).get("until", 0)):
+        return mode
+    return "walk"
+
+
+def check_motion(r, me, member, current):
+    t = r["teams"][me]
+    fix = member["fix"]
+    if r["phase"] != "playing" or fix["accuracy"] > 30:
+        t["motion"] = None
+        return
+    mode = transport(t, current)
+    key = (member["id"], mode, fix["role_epoch"])
+    sample = t["motion"]
+    if not sample or sample["key"] != key:
+        t["motion"] = dict(key=key, fix=fix, speeds=[])
+        return
+    old = sample["fix"]
+    elapsed = (fix["captured_at"] - old["captured_at"]) / 1000
+    if elapsed < 15:
+        return
+    sample["fix"] = fix
+    speeds = sample["speeds"]
+    metres = distance(old["lat"], old["lon"], fix["lat"], fix["lon"])
+    speed = (metres - old["accuracy"] - fix["accuracy"]) * 3.6 / elapsed
+    # Ignore long gaps (including tunnels) and implausible GPS jumps.
+    if elapsed > 35 or speed <= SPEED_LIMITS[mode] or speed > 550:
+        speeds.clear()
+        return
+    speeds.append(speed)
+    if len(speeds) < 3:
+        return
+    minimum = int(min(speeds))
+    speeds.clear()
+    if current - t["flag_times"].get(mode, -300000) < 300000:
+        return
+    t["flag_times"][mode] = current
+    label = "walking / no ticket selected" if mode == "walk" else mode + " ticket"
+    text = (f"{t['name']} ({label}): sustained movement of at least "
+            f"{minimum} km/h over 45+ seconds. Check transport selection.")
+    r["movement_flags"].append(dict(team=me, time=current, text=text))
+    r["movement_flags"] = r["movement_flags"][-100:]
+
+
+def economy_view(r, me, current, host):
     own = r["teams"][me]
     claims = [
         {key: attempt[key] for key in ("team", "challenge", "status", "id", "image")}
@@ -748,15 +858,46 @@ def economy_view(r, me):
     ]
     return {
         "tokens": own["tokens"],
-        "items": r["items"],
+        "ticket_prices": cards.prices(r, own),
+        "ticket_minutes": TICKET_MS // 60000,
+        "tickets": own["tickets"],
+        "transport": transport(own, current),
+        "movement_flags": [f for f in r["movement_flags"] if host or f["team"] == me],
+        **cards.summary(r, me, current),
         "challenges": r["challenges"],
-        "inventory": [
-            {"item": i, "quantity": q} for i, q in own["inventory"].items() if q
-        ],
-        "messages": [m for m in r["effects"] if me in (m["from"], m["target"])][-30:],
         "challenge_claims": claims,
-        "manual_effects": True,
     }
+
+
+def card_sight(r, me, result, current):
+    own = r["teams"][me]
+    timers = own["timers"]
+    radar = timers.get("Radar Pulse", 0) > current
+    sense = timers.get("Sixth Sense", 0) > current
+    watch = timers.get("Inside Information", 0) > current
+    if not (radar or sense or watch):
+        return
+    for i, t in enumerate(r["teams"]):
+        if i == me or t["role"] not in cards.ACTIVE or not fresh(t, current):
+            continue
+        p = t["position"]
+        if own["role"] == "seeker" and (
+            t["timers"].get("Ghost Mode", 0) > current
+            or current < t["protected_until"] or p["updated_at"] < t["protected_until"]
+        ):
+            continue
+        d = math.inf
+        if fresh(own, current):
+            a = own["position"]
+            d = distance(a["lat"], a["lon"], p["lat"], p["lon"])
+        if sense and d <= 200 and t["role"] == "seeker":
+            result["seeker_nearby"] = True
+        tracked = watch and t["role"] == "seeker" and own["watch"] == (i, t["epoch"])
+        if tracked or (radar and d <= 300):
+            result["card_positions"].append(dict(
+                public_position(p), index=i, name=t["name"],
+                same_role=own["role"] == t["role"], radar=radar and d <= 300,
+            ))
 
 
 def view(r, me, member):
@@ -855,17 +996,21 @@ def view(r, me, member):
         reveal_seconds_remaining=None,
         own_revealed=False,
         own_position=public_position(own["position"]) if own["position"] else None,
+        card_positions=[],
+        seeker_nearby=False,
         runner_positions=[],
+        metro_positions=[],
         seeker_positions=[],
         revealed_positions=[],
         pending_catch=None,
         pending_count=len(r["pending"]),
         review_claims=[],
         event=visible[-1] if visible else None,
-        economy=economy_view(r, me),
+        economy=economy_view(r, me, current, me == 0 and not member["out"]),
     )
     if member["out"]:
         result["role"] = "eliminated"
+        result["economy"]["photos"] = []
     if result["own_position"]:
         result["own_position"]["colour"] = own["colour"]
     if r["phase"] == "playing" and not member["out"]:
@@ -873,6 +1018,8 @@ def view(r, me, member):
             for i in indices(r, "runner"):
                 t = r["teams"][i]
                 p = t["position"]
+                if t["timers"].get("Ghost Mode", 0) > current:
+                    continue
                 if (
                     current >= t["protected_until"]
                     and fresh(t, current)
@@ -886,6 +1033,16 @@ def view(r, me, member):
                             name=t["name"],
                         )
                     )
+                elif (
+                    p and p["role_epoch"] == t["epoch"]
+                    and p["updated_at"] >= t["protected_until"]
+                    and current >= t["protected_until"]
+                    and transport(t, current) == "metro"
+                ):
+                    result["metro_positions"].append(dict(
+                        public_position(p), index=i, colour=t["colour"], name=t["name"],
+                        transport="metro (last known)",
+                    ))
             if r["seekers_visible"]:
                 for i in indices(r, "seeker"):
                     t = r["teams"][i]
@@ -908,7 +1065,7 @@ def view(r, me, member):
                 revealed = elapsed >= z["reveal_seconds"]
                 if i == me:
                     result["outside_seconds_remaining"] = max(
-                        0, math.ceil(z["remove_seconds"] - elapsed)
+                        0, math.ceil(z["remove_seconds"] + own["extra_seconds"] - elapsed)
                     )
                     result["reveal_seconds_remaining"] = max(
                         0, math.ceil(z["reveal_seconds"] - elapsed)
@@ -933,6 +1090,23 @@ def view(r, me, member):
         result["review_claims"].append(summary)
         if me in (p["submitted_by"], p["target"]):
             result["pending_catch"] = summary
+    if r["phase"] == "playing" and not member["out"] and own["role"] in cards.ACTIVE:
+        card_sight(r, me, result, current)
+        if cards.effect(own, "Signal Lost"):
+            result["runner_positions"] = []
+            result["metro_positions"] = []
+            result["card_positions"] = [p for p in result["card_positions"] if p["same_role"]]
+        if own["role"] == "seeker" and r["mode"] == "hide":
+            visible_hiders = {p["index"] for p in result["revealed_positions"]}
+            for i in indices(r, "hider"):
+                t = r["teams"][i]
+                if i not in visible_hiders and cards.effect(t, "Wanted") and fresh(t, current):
+                    result["revealed_positions"].append(dict(
+                        public_position(t["position"]), index=i, colour=t["colour"], name=t["name"]
+                    ))
+    for field in ("runner_positions", "revealed_positions", "seeker_positions"):
+        for point in result[field]:
+            point["transport"] = transport(r["teams"][point["index"]], current)
     return result
 
 
@@ -966,7 +1140,7 @@ def validate_photo(encoded):
 
 @app.get("/health")
 def health():
-    return {"ok": True, "game": "Tag & Seek", "version": 5}
+    return {"ok": True, "game": "Tag & Seek", "version": 5, "release": "5.1.0"}
 
 
 @app.get("/")
@@ -1058,7 +1232,16 @@ def create(data: CreateRoom):
                 active_ms=0,
                 active_since=None,
                 tokens=data.starting_tokens,
+                tickets={mode: dict(quantity=0, until=0) for mode in data.ticket_prices.model_dump()},
+                transport="walk",
+                motion=None,
+                flag_times={},
+                curses=[],
                 inventory={},
+                timers={},
+                watch=None,
+                extra_seconds=0,
+                offer=None,
                 challenge_claims={},
             )
             for t in data.teams
@@ -1072,6 +1255,8 @@ def create(data: CreateRoom):
                 t["colour"] = next(available)
         member = add_member(teams[0], data.player)
         r = dict(
+            ticket_prices=data.ticket_prices.model_dump(),
+            movement_flags=[],
             public_logs=data.public_logs,
             logs=[],
             alerts=[],
@@ -1106,8 +1291,9 @@ def create(data: CreateRoom):
             finish_message="",
             pending={},
             event=None,
-            items=[x.model_dump() for x in data.items],
+            prices=dict(spin=data.spin_price, draw=data.draw_price),
             challenges=[x.model_dump() for x in data.challenges],
+            card_photos={},
             effects=[],
         )
         ROOMS[code] = r
@@ -1244,6 +1430,7 @@ def location(code: str, data: Position, authorization: AUTH = None):
             return view(r, me, member)
         if old and current - old["updated_at"] > FRESH_MS:
             t["outside_since"] = None
+        check_motion(r, me, member, current)
         t["position"] = dict(data.model_dump(), updated_at=current)
         if data.accuracy <= MAX_ACCURACY:
             t["last_position"] = t["position"].copy()
@@ -1394,56 +1581,123 @@ def economy_player(r, me):
     return t
 
 
-@app.post("/rooms/{code}/shop/buy")
-def buy(code: str, data: ItemPurchase, authorization: AUTH = None):
+@app.post("/rooms/{code}/shop/ticket")
+def ticket(code: str, data: TicketAction, authorization: AUTH = None):
     with LOCK:
         r = room_for(code)
         me, member = authenticate(r, authorization)
         t = economy_player(r, me)
         check_member(member)
-        if data.item >= len(r["items"]):
-            fail(404, "Item not found.")
-        item = r["items"][data.item]
-        if t["tokens"] < item["cost"]:
-            fail(409, "Not enough tokens.")
-        event(r, f"{t['name']} bought {item['name']}.", [me])
-        t["tokens"] -= item["cost"]
-        t["inventory"][data.item] = t["inventory"].get(data.item, 0) + 1
+        current = now()
+        mode = data.mode
+        entry = t["tickets"].get(mode)
+        if entry is None and data.action != "select":
+            fail(400, "Only standard tickets can be purchased and activated.")
+        locks = cards.restrictions(t)
+        if mode != "walk" and locks["task"]:
+            fail(409, "Complete your Herculean Task before using transport.")
+        if data.action == "buy":
+            price = cards.prices(r, t)[mode]
+            if locks["tickets"] or (price and locks["wallet"]):
+                fail(409, "An active curse blocks ticket purchases.")
+            if data.quoted_price is not None and price != data.quoted_price:
+                fail(409, "Ticket price changed. Review it and try again.")
+            if t["tokens"] < price:
+                fail(409, "Not enough tokens.")
+            t["tokens"] -= price
+            entry["quantity"] += 1
+            extra = cards.inflation(t)
+            if extra:
+                t["curses"].remove(extra)
+        else:
+            if data.action == "activate":
+                if entry["quantity"] < 1 or entry["until"] > current:
+                    fail(409, "An unused ticket and no running timer are required.")
+                entry["quantity"] -= 1
+                entry["until"] = current + TICKET_MS
+            elif (mode != "walk" and t["timers"].get("Golden Ticket", 0) <= current
+                  and (not entry or entry["until"] <= current)):
+                fail(409, "Activate a valid ticket for this transport first.")
+            if transport(t, current) != mode:
+                t["motion"] = None
+            t["transport"] = mode
         return view(r, me, member)
 
 
-@app.post("/rooms/{code}/shop/use")
-def use_item(code: str, data: ItemUse, authorization: AUTH = None):
+@app.post("/rooms/{code}/cards/draw")
+def draw(code: str, data: Draw, authorization: AUTH = None):
+    with LOCK:
+        r = room_for(code)
+        me, member = authenticate(r, authorization)
+        economy_player(r, me)
+        check_member(member)
+        wheel = cards.offer(r, me, data.method, now())
+        result = view(r, me, member)
+        if wheel:
+            result["wheel"] = wheel
+        return result
+
+
+@app.post("/rooms/{code}/cards/pick")
+def pick(code: str, data: Pick, authorization: AUTH = None):
+    with LOCK:
+        r = room_for(code)
+        me, member = authenticate(r, authorization)
+        economy_player(r, me)
+        check_member(member)
+        cards.pick(r, me, data.offer, data.slot, now())
+        return view(r, me, member)
+
+
+@app.post("/rooms/{code}/cards/use")
+def use_card(code: str, data: UseCard, authorization: AUTH = None):
+    with LOCK:
+        r = room_for(code)
+        me, member = authenticate(r, authorization)
+        economy_player(r, me)
+        check_member(member)
+        cards.use(r, me, data.name, data.target, now(), data.curse_id)
+        return view(r, me, member)
+
+
+@app.post("/rooms/{code}/cards/curse")
+def resolve_curse(code: str, data: CurseAction, authorization: AUTH = None):
     with LOCK:
         r = room_for(code)
         me, member = authenticate(r, authorization)
         t = economy_player(r, me)
         check_member(member)
-        if data.item >= len(r["items"]) or not t["inventory"].get(data.item, 0):
-            fail(409, "You do not own this item.")
-        if (
-            data.target >= len(r["teams"])
-            or data.target == me
-            or r["teams"][data.target]["role"] not in ("runner", "hider", "seeker")
-        ):
-            fail(400, "Choose another active team.")
-        # Custom effect types are delivered as manual instructions only.
-        if len(r["effects"]) >= 1000:
-            fail(409, "Game effect log is full.")
-        t["inventory"][data.item] -= 1
-        item = r["items"][data.item]
-        r["effects"].append(
-            dict(
-                id=secrets.token_hex(8), **item, from_=me, target=data.target, at=now()
-            )
-        )
-        r["effects"][-1]["from"] = r["effects"][-1].pop("from_")
-        event(
-            r,
-            f"{t['name']} sent {item['name']} to {r['teams'][data.target]['name']}.",
-            [me, data.target],
-        )
+        current = now()
+        if data.action == "photo":
+            c = next((c for c in t["curses"] if c["id"] == data.uid
+                      and c["name"] == "Say Cheese" and c["until"] > current), None)
+            if not c or not data.photo:
+                fail(409, "An active Say Cheese request and photo are required.")
+            image = validate_photo(data.photo)
+            if sum(room["bytes"] for room in ROOMS.values()) + len(image) > 64000000:
+                fail(503, "Evidence storage full.")
+            seekers = indices(r, "seeker")
+            r["card_photos"][data.uid] = dict(team=me, seekers=seekers, photo=image, at=current)
+            r["bytes"] += len(image)
+            t["curses"].remove(c)
+            for i in seekers:
+                cards.record(r, me, i, cards.DECK["Say Cheese"], current, "Photo shared in Tokens")
+        else:
+            cards.resolve_active(r, me, data.uid, data.action, current)
         return view(r, me, member)
+
+
+@app.get("/rooms/{code}/cards/photos/{uid}")
+def card_photo(code: str, uid: str, authorization: AUTH = None):
+    with LOCK:
+        r = room_for(code)
+        me, member = authenticate(r, authorization)
+        t = economy_player(r, me)
+        check_member(member)
+        photo = r["card_photos"].get(uid)
+        if not photo or me not in photo["seekers"] or t["role"] != "seeker":
+            fail(404, "Photo unavailable.")
+        return {"photo": photo["photo"]}
 
 
 @app.post("/rooms/{code}/challenges/submit")

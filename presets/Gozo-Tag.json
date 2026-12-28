@@ -2,13 +2,16 @@
   "mode": "tag",
   "duration_seconds": 10800,
   "head_start_seconds": 300,
-  "host_approval": true,
   "public_logs": false,
+  "spin_price": 3,
+  "draw_price": 3,
+  "ticket_prices": {"bus": 5, "metro": 5, "tram": 5, "train": 10},
   "starting_tokens": 3,
   "active_count": 1,
   "seeker_count": 1,
   "initial_active": [0],
   "seekers_visible": false,
+  "share_destinations": false,
   "teams": [
     {"name":"Flamingos","colour":7,"destination":"Victoria centre","lat":36.0444,"lon":14.2397},
     {"name":"Waves","colour":6,"destination":"Marsalforn","lat":36.0717,"lon":14.2594}

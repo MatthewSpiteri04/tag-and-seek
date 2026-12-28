@@ -1,30 +1,36 @@
-# Tag & Seek 5.0
+# Tag & Seek 5.1
 
 Android 8 or newer • FastAPI • 2–32 teams • one phone per player
+
+## Tag map controls
+
+Use the crosshair to fit the map to all markers. The pin opens your own finish in Google Maps. The exit icon at the top right asks for confirmation before leaving.
+
+In Tag, enable **Show all team destinations** or set `"share_destinations": true` in a preset to show every team's finish to everyone in the room. Finish flags use team colours. By default, each team sees only its own destination. Sharing finishes does not change live player visibility.
 
 ## Install and deploy
 
 1. Finish any games and save reports first. The server stores games and evidence in memory. A restart, sleep-related process loss or redeploy can clear all rooms.
 2. Copy the contents of this folder over your existing repository root. Keep your Git history. Push the changed backend, Android sources, presets, README and render.yaml to the linked branch. The APK is distributed separately.
-3. Render needs the actual backend changes, including report.py, fonts and requirements.txt. The existing Blueprint can stay the same. In the web service's Deploys page verify the correct commit, or use Manual Deploy → Deploy latest commit. Keep a single instance with one worker and root directory backend. Build with `pip install -r requirements.txt` and start with `uvicorn main:app --host 0.0.0.0 --port $PORT --workers 1`.
+3. Render needs the actual backend changes, including cards.csv, cards.py, report.py, fonts and requirements.txt. The existing Blueprint can stay the same. In the web service's Deploys page verify the correct commit, or use Manual Deploy → Deploy latest commit. Keep a single instance with one worker and root directory backend. Build with `pip install -r requirements.txt` and start with `uvicorn main:app --host 0.0.0.0 --port $PORT --workers 1`.
 4. Check https://tag-seek-api.onrender.com/health for version 5. The app checks compatibility every eight seconds on the home screen and again before creation or joining. It does not install updates.
 5. The supplied APK is test-signed with a new key. Uninstall the previous test build first. Install v5 on every phone. For ongoing updates, build with your own stable signing key. Keep it outside the repository. Open android/ in Android Studio with JDK 17, Android SDK 35 and Gradle 8.9. The project does not include a Gradle wrapper. To change the server, edit Api.DEFAULT_BASE and rebuild.
 
 ## Host a game
 
-Choose Create a lobby. Configure Tag or Hide & Seek, or use Import lobby from JSON. Check your player name. The creator joins team one. Give the code only to trusted players. Anyone with the code can join any team before start, including the host team. All members of team one can start and review challenges. Host approval defaults to on. When disabled, challenges immediately award tokens once per team. Rejected challenges can be resubmitted. The activity log defaults to private.
+Choose Create a lobby. Configure Tag or Hide & Seek, or use Import lobby from JSON. Check your player name. The creator joins team one. Give the code only to trusted players. Anyone with the code can join any team before start, including the host team. All members of team one can start the game. Challenge submissions immediately award tokens once per team. Older presets with host_approval are accepted and the setting is ignored. The activity log defaults to private.
 
 Players enter their own names after finding a lobby. Multiple players can choose an occupied team. A star marks the first active member, whose position represents the whole team. Each phone needs precise GPS and a recent fix before starting. Allow notification permission. Keep data available and check background operation before a long game. No GPS pause control is offered. System controls can still stop location access.
 
-A server check runs every five seconds and on state requests. After ten minutes without a valid fix, the individual is out, including during grace. Fixes must be recent and have reported accuracy within 100 m. For the 20 m teammate rule, both phones must have recent fixes within 20 m reported accuracy. Continuous separation over five minutes eliminates the member. Returning or losing reliable proximity measurements resets the separation timer. GPS drift can still cause errors. The next active teammate takes over if the leader is lost. No active members means the team is out. When no opposition remains, remaining active teams win. Leaving voluntarily as the last member of an active team still cancels the game.
+A server check runs every five seconds and on state requests. After ten minutes without a valid fix, the player is marked offline. The match clock and normal scoring continue. Reopen the app on the same phone with the saved session and enable GPS if needed. A fresh fix restores participation automatically while the team is still in play. Clearing app data or losing the server room prevents recovery. Fixes must be recent and have reported accuracy within 100 m. For the 20 m teammate rule, both phones must have recent fixes within 20 m reported accuracy. Continuous separation over five minutes eliminates the member. Returning or losing reliable proximity measurements resets the separation timer. GPS drift can still cause errors. The next active teammate takes over if the leader is lost. No active members means the team is out. When no opposition remains, remaining active teams win. Leave game permanently withdraws the player. A team that loses its last player is eliminated.
 
 ## Play and verify
 
-- Tag runners win by reaching their own finish within 100 m. A confirmed catch swaps roles and gives the new runner grace. Seekers see eligible runner locations. At timeout, enabled scoring rules determine the highest total. Ties share victory. Distance points use the last fresh position and deduct a configured amount for each started interval remaining, down to zero.
+- Tag runners win by reaching their own finish within 20 m. A confirmed catch swaps roles and gives the new runner grace. Seekers see eligible runner locations. At timeout, enabled scoring rules determine the highest total. Ties share victory. Distance points use the last fresh position and deduct a configured amount for each started interval remaining, down to zero.
 - Hide & Seek hiders stay in a shrinking zone. The host chooses reveal and removal times and elimination or conversion. Surviving hiders need a fresh in-zone position at the deadline.
 - Catch photos require fresh team locations within 150 m. The submitter approves automatically. Each other participant can vote independently. One rejection cancels the catch. Unanimity accepts early, otherwise unresolved catches auto-approve after five minutes. A pending review appears as a popup when the app is in the foreground. Notifications depend on Android permissions, network and service availability. Reopen Updates to review later. Outstanding catches can delay final results.
-- All active members can spend the shared token balance and use shared inventory. Item effects are instructions for players to follow manually. A challenge can include up to 500 characters of answers and one optional image. Use only evidence that everyone involved agrees to share.
-- The folder icons open gameplay, scores, Updates, tokens and optionally Logs. In private mode, item transactions appear only to involved teams. Public mode adds a shared activity log. General game announcements, elimination alerts and the Updates evidence feed always reach everyone. All members can inspect challenge answers, images and catch decisions. The activity log keeps the last 500 events. Evidence is stored separately, up to 2,000 submissions per room and 64 MB encoded images across the server.
+- All active members can spend the shared token balance and use shared inventory. Only standard transport tickets can be purchased directly. A challenge can include up to 500 characters of answers and one optional image. Use only evidence that everyone involved agrees to share.
+- The folder icons open gameplay, scores, Updates and tokens. Tap the latest update to expand the history. When enabled, the activity log appears below Updates. Card history is private to the teams involved even with public logs enabled. Public mode adds a shared activity log. General game announcements, elimination alerts and the Updates evidence feed always reach everyone. All members can inspect challenge answers, images and catch decisions. The activity log keeps the last 500 events. Evidence is stored separately, up to 2,000 submissions per room and 64 MB encoded images across the server.
 - When finished, choose Save printable PDF before leaving. Choose a file location and open the saved A4 report to print it. It includes team rosters, scores, tokens, decisions, photos, answers and UTC times. Rejected, void and unresolved entries are marked separately. No GPS trail is included. Rooms normally expire 12 hours after finish. Saved copies remain with their recipients.
 
 ## JSON presets
@@ -33,11 +39,45 @@ Copy either file in presets/ to the phone. The examples use illustrative Gozo co
 
 - Use duration_seconds for a reusable schedule measured from import. Zone stages use after_seconds with this option. For fixed schedules use ends_at and stage at in Unix milliseconds. The game must end within seven days and after the last grace period.
 - Team colour is a unique zero-based index 0–31, corresponding to swatches 1–32. Omit colour for automatic assignment. The initial_active list gives zero-based runner or hider team indices. Omit the list to randomise. active_count plus seeker_count must match the team count.
-- Use up to 24 items and 24 challenges. Each type_key accepts letters, digits, hyphens and underscores. Items have a bonus or curse kind and cost. Challenges have a reward. Only Tag supports distance scoring.
+- Use up to 24 challenges. Each type_key accepts letters, digits, hyphens and underscores. Legacy items arrays are accepted for preset compatibility and ignored. Challenges have a reward. Only Tag supports distance scoring.
 - See backend/main.py CreateRoom and its nested models for all accepted fields and bounds. The Android importer translates relative times before sending the request. Unknown configuration fields are rejected.
 
 ## Verify locally
 
 From backend/ in a clean Python 3.12 virtual environment run `python -m pip install -r requirements-dev.txt` and `python -m unittest -v`. The presets test expects the adjacent presets directory. Run the server locally with `uvicorn main:app --workers 1`.
 
-Before the first outing, try three devices across two teams. Check the same team balance on both phones, leader-only map location, GPS service while locked, a rejected catch, challenge photo approval and PDF export. Use a short test lobby with a deadline longer than the head start. Keep a copy of the report before closing the session.
+Before the first outing, try three devices across two teams. Check the same team balance on both phones, leader-only map location, GPS service while locked, a rejected catch, immediate challenge rewards, reconnecting after GPS loss and PDF export. Use a short test lobby with a deadline longer than the head start. Keep a copy of the report before closing the session.
+
+## Transport tickets and movement review
+
+Set each team's ticket costs in room setup or add `"ticket_prices": {"bus": 5, "metro": 5, "tram": 5, "train": 10}` to a preset. These are the defaults. Each price can be 0 to 100000 tokens. The starting balance defaults to zero, so provide starting tokens or challenges for paid travel.
+
+Use Tokens to buy a ticket, then activate it before boarding. Activation selects that mode for the whole team. Each mode has an independent 30-minute server timer. Switching to walking or another valid ticket does not pause it. Expiry returns the selected mode to walking. A metro selection defers the ten-minute offline check until expiry or a switch. Eligible Tag seekers see the runner's last known metro location when fresh fixes stop. Stale markers cannot be used as live GPS fixes.
+
+The team and host can review the latest movement flags under Tokens. The server checks the GPS leader's displacement over three consecutive 15 to 35 second intervals, subtracting both reported accuracy radii. Review thresholds in km/h are 25 walking, 95 tram, 125 bus, 150 metro, 400 train, 160 car and 100 ferry. Gaps, fixes worse than 30 m and jumps above 550 km/h break the sequence. Flags have a five-minute cooldown per team and mode. The room retains the latest 100 flags. Speed cannot identify a vehicle or prove a violation. No automatic penalties apply.
+
+## Team cards
+
+Set `spin_price` and `draw_price` in a preset or room setup (1 to 100000 tokens each, default 5). Only the server chooses cards, with equal probability per eligible entry. All members share the balance, inventory and pending choice. An outstanding offer survives reconnects while the room exists. Only one teammate can claim it.
+
+- Spin awards an Epic or Legendary bonus or immediately curses your team. Lucky Spin costs no extra tokens. It offers two independent spins, so duplicates are possible. Only the chosen outcome applies.
+- Draw gives two distinct choices from Common through Epic bonuses and all ordinary curse rarities. Keep one card. A drawn curse can only target another active team. Roles in the CSV refer to the recipient. Inside Information is used by a runner who chooses an active seeker to watch.
+- Curse Shield and Quick Escape arm automatically when acquired. One shield blocks one curse, including a spin curse. Quick Escape adds 50% to the next runner head start. Borrowed Time applies to the current out-of-zone episode. Ghost Mode hides a marker but does not stop GPS or prevent a valid catch.
+- Golden Ticket unlocks all transport modes including car and ferry for 60 minutes. Select each mode in Tokens. Existing standard timers continue.
+
+### Extending the catalogue
+
+Edit `backend/cards.csv` in UTF-8 and restart the backend between games. Keep the six headers and use unique names. Types are Bonus, Curse and Task Curse. Role values are Any, Unavailable, Seeker, Runner (Tag) or Hider (Hide & Seek). Rarities are Common, Uncommon, Rare, Epic and Legendary. Use Unassigned for task curses. Whitespace around fields is trimmed.
+
+New instruction-only cards require only a CSV row. To automate a new rule, add its handler in `backend/cards.py` and the relevant gameplay check in `backend/main.py`. Names identify handlers. Task Curse entries are excluded from both pools. Herculean Task selects one eligible Task Curse at random when it lands. This parent card is excluded where no eligible task exists.
+
+The catalogue contains 10 bonuses, 16 curses and 9 task curses. Effects use server time.
+
+### Curse rules
+
+- Spin costs are deducted before balance effects. Inflation applies to the next successful ticket purchase, oldest first, and rounds the price up. Percentage losses and rewards round down. Hostile Takeover removes 80% of the original balance and credits the sender 50% of that same balance. Self-inflicted losses have no payout.
+- Locked Wallet prevents paid transactions. Power Outage prevents voluntary card use. Timers and automatic effects continue. These Boots Were Made for Walking blocks new ticket purchases and leaves held tickets available.
+- Cleanse removes a selected active curse or the oldest active curse including hidden effects. Instant losses cannot be undone. Trojan Horse remains hidden until removed and triggers a random eligible ordinary curse on each bonus acquisition.
+- Frozen starts when the team confirms it is safe to stop. Staying in place is player-enforced. Herculean Task disables transport, including Golden Ticket use, until the team confirms completion or removes the task with Cleanse. Get off at the next safe stop. Record task media separately and keep it for review. The app does not verify task completion or upload task videos.
+- Say Cheese opens an image picker. Submit within three minutes. Only teams that were seekers when the image was shared and still have the seeker role can fetch it. Images are excluded from public updates and PDF reports and cleared at match end. Missing the deadline records a missed request without an additional penalty.
+- Signal Lost hides opponents even under Radar Pulse. Wanted shares fresh positions with seekers for 60 seconds. Tick Tock sends a one-time compass quarter relative to the zone centre when a fresh position is available.

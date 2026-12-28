@@ -1,0 +1,316 @@
+"""Server-owned card catalogue, offers and team inventory."""
+import csv
+import secrets
+from pathlib import Path
+
+from fastapi import HTTPException
+
+ACTIVE = {"runner", "hider", "seeker"}
+TIMERS = {"Ghost Mode": 5, "Golden Ticket": 60, "Radar Pulse": 1,
+          "Inside Information": 5, "Sixth Sense": 10}
+BOOTS = "These Boots Were Made for Walking"
+DURATIONS = {BOOTS: 15, "Signal Lost": 5, "Locked Wallet": 10, "Power Outage": 10,
+             "Wanted": 1, "Say Cheese": 3}
+FROZEN = {"Frozen I": 5, "Frozen II": 10}
+LOSSES = {"Bankruptcy": 30, "Bankruptcy II": 50, "Hostile Takeover": 80}
+INFLATION = {"Inflation I": 125, "Inflation II": 200}
+OBJECTS = ("a leaf", "a bench", "a clock", "a blue sign", "a wheel", "a book",
+           "a stone", "a flower", "a coin", "a water bottle", "a key", "a postcard")
+AUTOMATIC = {"Curse Shield", "Quick Escape"}
+
+
+def load_cards(path):
+    deck = {}
+    with path.open(encoding="utf-8-sig", newline="") as stream:
+        for row in csv.DictReader(stream):
+            name, kind, description, tag, hide, rarity = (v.strip() for v in (
+                row["Card name"], row["Type"], row["Effect or task"],
+                row["Tag role"], row["Hide & Seek role"], row["Rarity"]))
+            kind, tag, hide, rarity = (v.lower() for v in (kind, tag, hide, rarity))
+            if (not name or name in deck or not description
+                    or (rarity in {"task", "unassigned"} and kind != "task curse")
+                    or (name in AUTOMATIC | set(TIMERS) | {"Borrowed Time", "Lucky Spin"} and kind != "bonus")
+                    or (name == "Herculean Task" and kind != "curse")
+                    or kind not in {"bonus", "curse", "task curse"}
+                    or tag not in {"runner", "seeker", "any", "unavailable"}
+                    or hide not in {"hider", "seeker", "any", "unavailable"}
+                    or rarity not in {"common", "rare", "epic", "legendary", "uncommon", "task", "unassigned"}):
+                raise ValueError(f"Invalid or duplicate card: {name}")
+            deck[name] = dict(name=name, kind=kind, description=description,
+                              tag=tag, hide=hide, rarity=rarity)
+    return deck
+
+
+DECK = load_cards(Path(__file__).with_name("cards.csv"))
+
+
+def eligible(room, index, card):
+    role = room["teams"][index]["role"]
+    return role in ACTIVE and card[room["mode"]] in {"any", role}
+
+
+def tasks(room, index):
+    return [c for c in DECK.values() if c["kind"] == "task curse" and eligible(room, index, c)]
+
+
+def valid_recipient(room, index, card):
+    return eligible(room, index, card) and (
+        card["name"] != "Herculean Task" or bool(tasks(room, index)))
+
+
+def targets(room, me, card):
+    if room["teams"][me]["role"] not in ACTIVE:
+        return []
+    if card["kind"] == "curse":
+        return [i for i in range(len(room["teams"]))
+                if i != me and valid_recipient(room, i, card)]
+    if not eligible(room, me, card) or card["kind"] != "bonus":
+        return []
+    if card["name"] == "Inside Information":
+        return [i for i, t in enumerate(room["teams"]) if t["role"] == "seeker"]
+    return [me]
+
+
+def pool(room, me, spin):
+    result = []
+    for c in DECK.values():
+        if c["kind"] == "task curse":
+            continue
+        if c["kind"] == "bonus":
+            if spin and c["rarity"] not in {"epic", "legendary"}:
+                continue
+            if not spin and c["rarity"] == "legendary":
+                continue
+        if (valid_recipient(room, me, c) if spin else targets(room, me, c)):
+            result.append(c)
+    return result
+
+
+def require(condition, message):
+    if not condition:
+        raise HTTPException(409, message)
+
+
+def consume(t, name):
+    t["inventory"][name] -= 1
+    if not t["inventory"][name]:
+        del t["inventory"][name]
+
+
+def record(room, me, target, card, current, action):
+    msg = dict(card, target=target, at=current, action=action, id=secrets.token_hex(8))
+    msg["from"] = me
+    room["effects"].append(msg)
+    room["effects"] = room["effects"][-1000:]
+
+
+def effect(t, name):
+    return next((c for c in t["curses"] if c["name"] == name), None)
+
+
+def on_task(t):
+    return any(c["kind"] == "task curse" for c in t["curses"])
+
+
+def restrictions(t):
+    task = on_task(t)
+    return dict(wallet=bool(effect(t, "Locked Wallet")), task=task,
+                tickets=task or bool(effect(t, BOOTS)), power=bool(effect(t, "Power Outage")))
+
+
+def inflation(t):
+    return next((c for c in t["curses"] if c["name"] in INFLATION), None)
+
+
+def prices(room, t):
+    price = room["ticket_prices"]
+    extra = inflation(t)
+    if not extra:
+        return price
+    return {k: (v * INFLATION[extra["name"]] + 99) // 100 for k, v in price.items()}
+
+
+def expire(room, current):
+    for i, t in enumerate(room["teams"]):
+        for c in list(t["curses"]):
+            if c["until"] and c["until"] <= current:
+                if c["name"] == "Say Cheese":
+                    record(room, i, i, DECK[c["name"]], current, "Photo deadline missed")
+                t["curses"].remove(c)
+            elif not eligible(room, i, c):
+                t["curses"].remove(c)
+
+
+def resolve_active(room, me, uid, action, current):
+    t = room["teams"][me]
+    c = next((c for c in t["curses"] if c["id"] == uid), None)
+    require(c, "This curse is no longer active.")
+    if action == "start":
+        require(c["name"] in FROZEN and not c["until"], "Timer cannot be started.")
+        c["until"] = current + FROZEN[c["name"]] * 60000
+        return
+    require(c["kind"] == "task curse", "Only tasks can be marked complete.")
+    t["curses"].remove(c)
+    record(room, me, me, DECK[c["name"]], current, "Task confirmed complete")
+
+
+def curse(room, me, target, card, current):
+    receiver = room["teams"][target]
+    if receiver["inventory"].get("Curse Shield"):
+        consume(receiver, "Curse Shield")
+        record(room, me, target, hidden_result(card) if me == target else card, current, "Blocked by Curse Shield")
+        return
+    name = card["name"]
+    action = "Cursed"
+    if name in LOSSES:
+        balance = receiver["tokens"]
+        loss = balance * LOSSES[name] // 100
+        receiver["tokens"] -= loss
+        action = f"Lost {loss} tokens"
+        if name == "Hostile Takeover" and me != target:
+            room["teams"][me]["tokens"] += balance // 2
+            action += f" / sender gained {balance // 2}"
+    else:
+        if name == "Herculean Task":
+            card = secrets.choice(tasks(room, target)).copy()
+            name = card["name"]
+            if name == "The Alphabet":
+                card["description"] += " Letter: " + secrets.choice("ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+            if name == "The Scavenger":
+                card["description"] += " Find: " + ", ".join(secrets.SystemRandom().sample(OBJECTS, 3))
+            receiver.update(transport="walk", motion=None)
+            action = "Herculean Task"
+        duration = DURATIONS.get(name, 0)
+        receiver["curses"].append(dict(
+            card, id=secrets.token_hex(12), until=current + duration * 60000 if duration else 0,
+            source=me, since=current,
+        ))
+    if name == "Trojan Horse" and me == target:
+        card = hidden_result(card)
+        action = "Spin"
+    record(room, me, target, card, current, action)
+
+
+def hidden_result(card):
+    if card["name"] != "Trojan Horse":
+        return card
+    return dict(card, name="Mystery", description="No immediate effect.")
+
+
+def trigger_trojan(room, me, current):
+    t = room["teams"][me]
+    trap = effect(t, "Trojan Horse")
+    if trap:
+        choices = [c for c in DECK.values() if c["kind"] == "curse"
+                   and c["name"] != "Trojan Horse" and valid_recipient(room, me, c)]
+        if choices:
+            curse(room, me, me, secrets.choice(choices), current)
+
+
+def award(room, me, card, spin, current):
+    t = room["teams"][me]
+    if spin and card["kind"] == "curse":
+        curse(room, me, me, card, current)
+    else:
+        name = card["name"]
+        t["inventory"][name] = t["inventory"].get(name, 0) + 1
+        record(room, me, me, card, current, "Won" if spin else "Kept")
+        if card["kind"] == "bonus":
+            trigger_trojan(room, me, current)
+
+
+def offer(room, me, method, current):
+    t = room["teams"][me]
+    require(not t["offer"], "Choose your outstanding card first.")
+    price = 0 if method == "lucky" else room["prices"][method]
+    require(not price or not effect(t, "Locked Wallet"), "Locked Wallet prevents spending.")
+    require(t["tokens"] >= price, "Not enough tokens.")
+    choices = pool(room, me, method != "draw")
+    require(len(choices) >= (2 if method == "draw" else 1), "Too few eligible cards.")
+    first = secrets.choice(choices)
+    t["tokens"] -= price
+    if method == "spin":
+        award(room, me, first, True, current)
+    else:
+        if method == "draw":
+            choices.remove(first)
+        t["offer"] = dict(id=secrets.token_hex(12), method=method,
+                          cards=[first, secrets.choice(choices)])
+    if method == "spin":
+        outcome = room["effects"][-1]
+        if first["kind"] == "bonus":
+            outcome = next(m for m in reversed(room["effects"]) if m["action"] == "Won")
+        return dict(slices=[dict(name=hidden_result(c)["name"], kind=c["kind"]) for c in choices],
+                    index=choices.index(first), outcome=hidden_result(outcome))
+
+
+def pick(room, me, offer_id, slot, current):
+    t = room["teams"][me]
+    pending = t["offer"]
+    require(pending and pending["id"] == offer_id, "This offer has already changed.")
+    card = pending["cards"][slot]
+    spin = pending["method"] == "lucky"
+    # Inventory cards can wait for a future role. A spin curse acts immediately.
+    if spin:
+        require(valid_recipient(room, me, card), "Your role changed. Refresh the offer.")
+    award(room, me, card, spin, current)
+    t["offer"] = None
+
+
+def use(room, me, name, target, current, curse_id=None):
+    t = room["teams"][me]
+    require(not effect(t, "Power Outage"), "Power Outage prevents using cards.")
+    require(name != "Golden Ticket" or not on_task(t), "Finish the transport task first.")
+    require(t["inventory"].get(name) and name in DECK, "Card not owned.")
+    card = DECK[name]
+    require(target in targets(room, me, card), "Invalid team, role or game mode.")
+    require(name not in AUTOMATIC, "This card triggers automatically.")
+    if card["kind"] == "curse":
+        curse(room, me, target, card, current)
+    else:
+        if name == "Cleanse":
+            chosen = next((c for c in t["curses"] if c["id"] == curse_id), None)
+            if curse_id is None:
+                chosen = next(iter(t["curses"]), None)
+            require(chosen, "No matching active curse.")
+            t["curses"].remove(chosen)
+        elif name == "Lucky Spin":
+            offer(room, me, "lucky", current)
+        elif name == "Borrowed Time":
+            require(t["outside_since"] is not None, "Use while outside the zone.")
+            t["extra_seconds"] += 300
+        elif name in TIMERS:
+            require(t["timers"].get(name, 0) <= current, "This effect is already active.")
+            t["timers"][name] = current + TIMERS[name] * 60000
+            if name == "Inside Information":
+                t["watch"] = (target, room["teams"][target]["epoch"])
+        record(room, me, me, card, current, "Used")
+    consume(t, name)
+
+
+def summary(room, me, current):
+    t = room["teams"][me]
+    pending = t["offer"]
+    if pending and pending["method"] == "lucky" and t["role"] in ACTIVE and room["phase"] == "playing":
+        for i, card in enumerate(pending["cards"]):
+            if not valid_recipient(room, me, card):
+                pending["cards"][i] = secrets.choice(pool(room, me, True))
+                pending["id"] = secrets.token_hex(12)
+    if pending and pending["method"] == "lucky":
+        pending = dict(pending, cards=[hidden_result(c) for c in pending["cards"]])
+    spins = pool(room, me, True) if t["role"] in ACTIVE else []
+    return dict(
+        spin_count=len(spins), spin_curses=sum(c["kind"] == "curse" for c in spins),
+        prices=room["prices"], offer=pending,
+        restrictions=restrictions(t),
+        curses=[c for c in t["curses"] if c["name"] != "Trojan Horse"],
+        photos=[dict(id=k, team=v["team"], at=v["at"]) for k, v in room["card_photos"].items()
+                if me in v["seekers"] and t["role"] == "seeker"],
+        timers={k: v for k, v in t["timers"].items() if v > current},
+        inventory=[dict(DECK[name], quantity=q, automatic=name in AUTOMATIC,
+                        targets=targets(room, me, DECK[name]))
+                   for name, q in t["inventory"].items()],
+        messages=[m for m in room["effects"] if me in (m["from"], m["target"])
+                  and not (m["name"] == "Trojan Horse" and me == m["target"]
+                           and m["action"] in {"Cursed", "Blocked by Curse Shield"})][-30:],
+    )

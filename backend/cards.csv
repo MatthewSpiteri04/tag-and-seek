@@ -1,0 +1,36 @@
+"Card name","Type","Effect or task","Tag role","Hide & Seek role","Rarity"
+"Ghost Mode","Bonus","Hide your marker from seekers for 5 minutes. GPS stays on.","Runner","Unavailable","Common"
+"Golden Ticket","Bonus","You can use unlimited transport types for an hour.","Any","Any","Epic"
+"Lucky Spin","Bonus","Spin the wheel twice and choose one of the two outcomes.","Any","Any","Epic"
+"Curse Shield","Bonus","Automatically block the next curse sent to your team.","Any","Any","Rare"
+"Radar Pulse","Bonus","Reveals nearby teams for a minute in a nearby 300m radius. Green = Same Role as you, Red = Opposing role.","Any","Any","Common"
+"Borrowed Time","Bonus","Add 5 minutes to your out-of-zone removal timer.","Unavailable","Hider","Common"
+"Inside Information","Bonus","See a chosen seeker's location for 5 minutes.","Runner","Unavailable","Rare"
+"Sixth Sense","Bonus","For 10 minutes, get a warning when a seeker comes within 200 m. Their location stays hidden.","Runner","Hider","Rare"
+"Quick Escape","Bonus","Extend your next head start by 50%. Triggers automatically when you become runner next.","Any","Unavailable","Epic"
+Cleanse,Bonus,Remove one active curse immediately.,Any,Any,Legendary
+These Boots Were Made for Walking,Curse,You cannot buy transport tickets for 15 minutes.,Any,Any,Common
+Signal Lost,Curse,Opponents disappear from your map for 5 minutes.,Seeker,Unavailable,Rare
+Inflation I,Curse,Pay 25% more for your next transport ticket.,Any,Any,Common
+Inflation II,Curse,Pay double the tokens for your next transport ticket.,Any,Any,Rare
+Say Cheese,Curse,"Within 3 minutes, share a photo of your surroundings with seekers. Keep people and private details out of the frame.",Runner,Hider,Common
+Frozen I,Curse,"Stay in one safe public place for 5 minutes. If you're travelling, start the timer once you can stop safely.",Any,Any,Rare
+Frozen II,Curse,"Stay in one safe public place for 10 minutes. If you're travelling, start the timer once you can stop safely.",Any,Any,Epic
+Trojan Horse,Curse,"Unbeknownst to the player, receiving any new bonus will trigger a valid curse.",Any,Any,Legendary
+Bankruptcy,Curse,Lose 30% of your current token balance.,Any,Any,Rare
+Bankruptcy II,Curse,Lose 50% of your current token balance.,Any,Any,Epic
+Hostile Takeover,Curse,"Lose 80% of your current token balance. The person who cursed you gets 50% of the balance. If the curse is not given by a player, the amount is lost.",Any,Any,Legendary
+Wanted,Curse,All active seekers can see your location for 60 seconds.,Unavailable,Hider,Epic
+Herculean Task,Curse,Draw a random Task Curse. The team has to disembark transport at the next stop and complete it to regain access to using and buying transport. Golden tickets are also unusable during this task.,Any,Any,Legendary
+Tick Tock,Curse,Reveal which quarter of the play zone you are in.,Unavailable,Hider,Rare
+Locked Wallet,Curse,You cannot spend tokens for 10 minutes.,Any,Any,Common
+Power Outage,Curse,You cannot activate bonuses or send curses for 10 minutes.,Any,Any,Common
+The Food Critic,Task curse,Record a 30-second dramatic review of your food or drink.,Any,Any,Unassigned
+The Alphabet,Task curse,Use the letter you draw at random. Photograph five objects whose names start with that letter.,Any,Any,Unassigned
+The Music Video,Task curse,Record a 30-second music video with your teammates.,Any,Any,Unassigned
+The Photographer,Task curse,"Take three photos. Find something red, something circular and something older than you.",Any,Any,Unassigned
+The Historian,Task curse,Record yourself explaining a historical item or building you find.,Any,Any,Unassigned
+The Artist,Task curse,Draw your surroundings and show your drawing to the other teams playing the game.,Any,Any,Unassigned
+The Collector,Task curse,Find and photograph three different street names.,Any,Any,Unassigned
+The News Reporter,Task curse,Record a one-minute news report on your team's situation.,Any,Any,Unassigned
+The Scavenger,Task curse,Find three objects from a randomly generated list.,Any,Any,Unassigned

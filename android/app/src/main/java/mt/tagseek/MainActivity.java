@@ -29,6 +29,7 @@ public class MainActivity extends Activity {
       AMBER = 0xffFF68B2,
       RED = 0xffff9a99;
   private static final int CAPTURE = 302;
+  private static final String[] MODES = {"bus", "metro", "tram", "train"};
   private Session session;
   private LinearLayout root, body;
   private ScrollView scroll;
@@ -38,6 +39,7 @@ public class MainActivity extends Activity {
   private LinearLayout aux;
   private TextView endText;
   private Button reviewButton;
+  private boolean updatesExpanded;
   private boolean busy = false, mapReady = false, resumed = false, polling = false;
   private long nextPoll = 0, captureTime = 0;
   private int captureTarget = -1, captureSeekerEpoch = -1, captureTargetEpoch = -1;
@@ -174,7 +176,7 @@ public class MainActivity extends Activity {
     return l;
   }
 
-  private void base(String s) {
+  private LinearLayout base(String s) {
     destroyMap();
     screen = s;
     root = new LinearLayout(this);
@@ -191,6 +193,7 @@ public class MainActivity extends Activity {
     TextView accent = text("●", 20, AMBER, true);
     LinearLayout.LayoutParams ap = new LinearLayout.LayoutParams(0, -2, 1);
     accent.setGravity(Gravity.END);
+    if ("game".equals(s)) accent.setVisibility(View.INVISIBLE);
     h.addView(accent, ap);
     add(root, h, 0);
     scroll = new ScrollView(this);
@@ -202,6 +205,7 @@ public class MainActivity extends Activity {
     msg = text("", 14, RED, false);
     msg.setVisibility(View.GONE);
     add(body, msg, 12);
+    return h;
   }
 
   private void title(String s, String sub) {
@@ -443,15 +447,14 @@ public class MainActivity extends Activity {
         "Choose team counts. Multiple players can join each team.");
     LinearLayout group = panel();
     add(body, group, 14);
-    label(group, hide ? "Starting hiders" : "Starting runners");
+    label(group, hide ? "Starting hider teams" : "Starting runner teams");
     EditText active = input(group, "1", "1", InputType.TYPE_CLASS_NUMBER);
-    label(group, "Starting seekers");
+    label(group, "Starting seeker teams");
     EditText seekers = input(group, "2", "2", InputType.TYPE_CLASS_NUMBER);
     add(
         group,
         text(
-            "2–32 total slots, with at least one player or team on each side. Each slot uses one"
-                + " phone.",
+            "2-32 teams. Members are counted automatically as players join.",
             14,
             MUTED,
             false),
@@ -663,33 +666,20 @@ public class MainActivity extends Activity {
   private final class CatalogRow {
     LinearLayout p;
     EditText name, type, description, amount;
-    Spinner kind;
-    boolean item;
 
-    CatalogRow(LinearLayout parent, java.util.ArrayList<CatalogRow> rows, boolean isItem) {
-      item = isItem;
+    CatalogRow(LinearLayout parent, java.util.ArrayList<CatalogRow> rows) {
       p = panel();
       add(parent, p, 10);
-      add(p, text(item ? "Custom shop item" : "Custom challenge", 18, TEAL, true), 0);
+      add(p, text("Custom challenge", 18, TEAL, true), 0);
       label(p, "Name");
       name = input(p, "Name", "", InputType.TYPE_CLASS_TEXT);
-      if (item) {
-        label(p, "Kind");
-        kind = new Spinner(MainActivity.this);
-        kind.setAdapter(
-            new ArrayAdapter<String>(
-                MainActivity.this,
-                android.R.layout.simple_spinner_dropdown_item,
-                new String[] {"Bonus", "Curse"}));
-        add(p, kind, 6);
-      }
       label(p, "Unique type key");
       type = input(p, "e.g. photo_task", "", InputType.TYPE_CLASS_TEXT);
       label(p, "Rules / instructions");
       description = input(p, "What participants must do", "", InputType.TYPE_CLASS_TEXT);
       description.setSingleLine(false);
       description.setMinLines(2);
-      label(p, item ? "Token cost" : "Token reward");
+      label(p, "Token reward");
       amount = input(p, "5", "5", InputType.TYPE_CLASS_NUMBER);
       btn(
           p,
@@ -707,8 +697,7 @@ public class MainActivity extends Activity {
               .put("name", name.getText().toString().trim())
               .put("type_key", type.getText().toString().trim())
               .put("description", description.getText().toString().trim())
-              .put(item ? "cost" : "reward", integer(amount));
-      if (item) j.put("kind", kind.getSelectedItemPosition() == 0 ? "bonus" : "curse");
+              .put("reward", integer(amount));
       return j;
     }
   }
@@ -744,16 +733,16 @@ public class MainActivity extends Activity {
             MUTED,
             false),
         9);
-    CheckBox approval = check(timings, "Host approves challenges", true),
-        logs = check(timings, "Public activity log", false);
+    CheckBox logs = check(timings, "Public activity log", false);
     add(
         timings,
         text(
-            "All players see evidence in Updates. Private activity goes to involved teams only.",
+            "All players see evidence in Updates. Challenges award tokens immediately.",
             14,
             MUTED,
             false),
         5);
+    CheckBox shareDestinations = hide ? null : check(timings, "Show all team destinations", false);
     CheckBox seekerVisible = hide ? null : check(timings, "Seekers can see other seekers", false);
     LinearLayout scoring = panel();
     add(body, scoring, 14);
@@ -881,33 +870,23 @@ public class MainActivity extends Activity {
     }
     LinearLayout currency = panel();
     add(body, currency, 16);
-    add(currency, text("Tokens & custom content", 20, TEAL, true), 0);
+    add(currency, text("Tokens, prices & challenges", 20, TEAL, true), 0);
     label(currency, "Starting tokens per team");
     EditText tokens = input(currency, "0", "0", InputType.TYPE_CLASS_NUMBER);
-    add(
-        currency,
-        text(
-            "No items or challenges are included by default. Add custom instructions if desired;"
-                + " the app delivers purchased items to chosen teams. Custom effects are manual for"
-                + " now.",
-            14,
-            MUTED,
-            false),
-        9);
-    java.util.ArrayList<CatalogRow> items = new java.util.ArrayList<>(),
-        challenges = new java.util.ArrayList<>();
-    LinearLayout itemList = new LinearLayout(this), challengeList = new LinearLayout(this);
-    itemList.setOrientation(LinearLayout.VERTICAL);
+    EditText[] prices = new EditText[MODES.length];
+    add(currency, text("Team tickets (30 minutes each)", 17, TEAL, true), 14);
+    for (int i = 0; i < MODES.length; i++) {
+      label(currency, MODES[i].toUpperCase(Locale.ROOT) + " price in tokens");
+      prices[i] = input(currency, "0", MODES[i].equals("train") ? "10" : "5", InputType.TYPE_CLASS_NUMBER);
+    }
+    add(currency, text("Team cards", 17, TEAL, true), 14);
+    label(currency, "Spin price in tokens");
+    EditText spinPrice = input(currency, "5", "5", InputType.TYPE_CLASS_NUMBER);
+    label(currency, "Two-card draw price in tokens");
+    EditText drawPrice = input(currency, "5", "5", InputType.TYPE_CLASS_NUMBER);
+    java.util.ArrayList<CatalogRow> challenges = new java.util.ArrayList<>();
+    LinearLayout challengeList = new LinearLayout(this);
     challengeList.setOrientation(LinearLayout.VERTICAL);
-    add(currency, itemList, 5);
-    btn(
-        currency,
-        "+ Add shop item",
-        false,
-        () -> {
-          if (items.size() < 24) items.add(new CatalogRow(itemList, items, true));
-          else message("Maximum 24 items.");
-        });
     add(currency, challengeList, 5);
     btn(
         currency,
@@ -915,7 +894,7 @@ public class MainActivity extends Activity {
         false,
         () -> {
           if (challenges.size() < 24)
-            challenges.add(new CatalogRow(challengeList, challenges, false));
+            challenges.add(new CatalogRow(challengeList, challenges));
           else message("Maximum 24 challenges.");
         });
     btn(
@@ -926,7 +905,6 @@ public class MainActivity extends Activity {
           try {
             JSONArray a = new JSONArray(),
                 assigned = new JSONArray(),
-                shop = new JSONArray(),
                 tasks = new JSONArray(),
                 stageData = new JSONArray();
             for (int i = 0; i < total; i++) {
@@ -967,13 +945,13 @@ public class MainActivity extends Activity {
                   .put("distance_max_points", integer(dMax))
                   .put("distance_step_m", integer(dStep))
                   .put("distance_deduction", integer(dDeduct));
-            for (CatalogRow row : items) shop.put(row.json());
+            JSONObject ticketPrices = new JSONObject();
+            for (int i = 0; i < MODES.length; i++) ticketPrices.put(MODES[i], integer(prices[i]));
             for (CatalogRow row : challenges) tasks.put(row.json());
             JSONObject payload =
                 new JSONObject()
                     .put("player", hostName.getText().toString().trim())
                     .put("public_logs", logs.isChecked())
-                    .put("host_approval", approval.isChecked())
                     .put("mode", hide ? "hide" : "tag")
                     .put("teams", a)
                     .put("active_count", active)
@@ -981,10 +959,13 @@ public class MainActivity extends Activity {
                     .put("hide_action", hideAction)
                     .put("head_start_seconds", delay.value)
                     .put("ends_at", end.value)
+                    .put("share_destinations", !hide && shareDestinations.isChecked())
                     .put("seekers_visible", !hide && seekerVisible.isChecked())
                     .put("scoring", score)
                     .put("starting_tokens", integer(tokens))
-                    .put("items", shop)
+                    .put("ticket_prices", ticketPrices)
+                    .put("spin_price", integer(spinPrice))
+                    .put("draw_price", integer(drawPrice))
                     .put("challenges", tasks);
             if (manual) payload.put("initial_active", assigned);
             if (hide) {
@@ -1064,7 +1045,7 @@ public class MainActivity extends Activity {
     picker.getSettings().setAllowContentAccess(false);
     picker
         .getSettings()
-        .setUserAgentString("TagSeek/5.0 Android (OpenStreetMap interactive viewer)");
+        .setUserAgentString("TagSeek/5.1 Android (OpenStreetMap interactive viewer)");
     picker.addJavascriptInterface(
         new PointPickerBridge(
             (a, b) -> {
@@ -1221,6 +1202,36 @@ public class MainActivity extends Activity {
     btn(body, "Back", false, this::joinScreen);
   }
 
+  private void iconButton(LinearLayout row, int icon, String label, int tint, Runnable action) {
+    ImageButton button = new ImageButton(this);
+    button.setImageResource(icon);
+    button.setColorFilter(tint);
+    button.setContentDescription(label);
+    button.setTooltipText(label);
+    android.util.TypedValue ripple = new android.util.TypedValue();
+    getTheme().resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, ripple, true);
+    button.setBackgroundResource(ripple.resourceId);
+    button.setOnClickListener(v -> action.run());
+    row.addView(button, new LinearLayout.LayoutParams(dp(48), dp(48)));
+  }
+
+  private void openDestination() {
+    JSONObject d = session.state().optJSONObject("destination");
+    if (d == null) {
+      message("Your destination is unavailable.");
+      return;
+    }
+    Uri url = Uri.parse("https://www.google.com/maps/search/").buildUpon()
+        .appendQueryParameter("api", "1")
+        .appendQueryParameter("query", d.optDouble("lat") + "," + d.optDouble("lon"))
+        .build();
+    try {
+      startActivity(new Intent(Intent.ACTION_VIEW, url));
+    } catch (ActivityNotFoundException e) {
+      message("Install Google Maps or a browser to open the destination.");
+    }
+  }
+
   private void tabButton(LinearLayout row, String name, String key) {
     int icon =
         key.equals("game")
@@ -1247,6 +1258,7 @@ public class MainActivity extends Activity {
     row.addView(b, lp);
     b.setOnClickListener(
         v -> {
+          updatesExpanded = false;
           tab = key;
           showGame();
         });
@@ -1254,7 +1266,7 @@ public class MainActivity extends Activity {
 
   private void showGame() {
     JSONObject s = session.state();
-    base("game");
+    LinearLayout header = base("game");
     gameKey = "";
     auxKey = "";
     role = null;
@@ -1268,7 +1280,6 @@ public class MainActivity extends Activity {
     tabButton(row, "Scores", "scores");
     tabButton(row, "Updates", "updates");
     tabButton(row, "Tokens", "tokens");
-    if (s.optBoolean("public_logs")) tabButton(row, "Logs", "logs");
     row.setGravity(Gravity.BOTTOM);
     add(body, row, 10);
     LinearLayout folder = new LinearLayout(this);
@@ -1282,6 +1293,37 @@ public class MainActivity extends Activity {
         ending = phase.equals("ending"),
         hide = s.optString("mode").equals("hide"),
         inactive = myRole.equals("eliminated") || myRole.equals("survived");
+    iconButton(
+        header, R.drawable.ic_exit,
+        end ? "Return to home" : "Leave game",
+        RED,
+        () ->
+            new AlertDialog.Builder(this)
+                .setTitle(end ? "Return to home?" : "Leave this game?")
+                .setMessage(
+                    end
+                        ? "Clear the local game session."
+                        : inactive || ending
+                            ? "Leave this device's game view."
+                            : phase.equals("lobby")
+                                ? "Leave the lobby? If you are the only host, the lobby closes."
+                                : "Withdraw permanently? Your team is out if nobody remains. "
+                                    + "To reconnect later, close the app without leaving.")
+                .setNegativeButton("Keep playing", null)
+                .setNeutralButton(
+                    "Forget locally",
+                    (d, w) ->
+                        new AlertDialog.Builder(this)
+                            .setTitle("Forget this device’s session?")
+                            .setMessage(
+                                "Use only for an expired or unreachable lobby. This stops local"
+                                    + " tracking, but will not notify other teams or release your"
+                                    + " server slot.")
+                            .setNegativeButton("Cancel", null)
+                            .setPositiveButton("Forget", (d2, w2) -> leave(true))
+                            .show())
+                .setPositiveButton("Leave", (d, w) -> leave(end))
+                .show());
     if (end) btn(body, "Save printable PDF", true, this::exportPdf);
     if (!tab.equals("game")) {
       aux = new LinearLayout(this);
@@ -1351,6 +1393,7 @@ public class MainActivity extends Activity {
               "Updates",
               false,
               () -> {
+                updatesExpanded = true;
                 tab = "updates";
                 showGame();
               });
@@ -1361,14 +1404,24 @@ public class MainActivity extends Activity {
       add(body, catchText, 6);
       LinearLayout mapPanel = panel();
       add(body, mapPanel, 12);
-      add(mapPanel, text(hide ? "Play zone" : "Live map", 20, WHITE, true), 0);
+      LinearLayout tools = new LinearLayout(this);
+      tools.setGravity(Gravity.CENTER_VERTICAL);
+      tools.addView(text(hide ? "Play zone" : "Live map", 20, WHITE, true),
+          new LinearLayout.LayoutParams(0, -2, 1));
+      iconButton(tools, R.drawable.ic_fit, "Fit map to markers", TEAL, () -> {
+        if (mapReady) map.evaluateJavascript("fitGame()", null);
+      });
+      if (!hide)
+        iconButton(tools, R.drawable.ic_pin, "Open your finish in Google Maps", TEAL,
+            this::openDestination);
+      add(mapPanel, tools, 0);
       map = new WebView(this);
       map.setBackgroundColor(0xff24173D);
       map.getSettings().setJavaScriptEnabled(true);
       map.getSettings().setAllowFileAccess(true);
       map.getSettings().setAllowContentAccess(false);
       map.getSettings()
-          .setUserAgentString("TagSeek/5.0 Android (interactive OpenStreetMap viewer)");
+          .setUserAgentString("TagSeek/5.1 Android (interactive OpenStreetMap viewer)");
       map.setWebViewClient(
           new WebViewClient() {
             @Override
@@ -1401,75 +1454,11 @@ public class MainActivity extends Activity {
                         && e.getAction() != MotionEvent.ACTION_CANCEL);
             return false;
           });
-      btn(
-          mapPanel,
-          "Fit markers",
-          false,
-          () -> {
-            if (mapReady) map.evaluateJavascript("fitGame()", null);
-          });
       positionText = text("", 14, MUTED, false);
       add(mapPanel, positionText, 7);
       goalText = text("", 16, WHITE, true);
       add(mapPanel, goalText, 10);
-      if (!hide)
-        btn(
-            mapPanel,
-            "Open your destination in Maps",
-            false,
-            () -> {
-              JSONObject d = session.state().optJSONObject("destination");
-              if (d != null)
-                try {
-                  startActivity(
-                      new Intent(
-                          Intent.ACTION_VIEW,
-                          Uri.parse(
-                              "geo:"
-                                  + d.optDouble("lat")
-                                  + ","
-                                  + d.optDouble("lon")
-                                  + "?q="
-                                  + d.optDouble("lat")
-                                  + ","
-                                  + d.optDouble("lon")
-                                  + "("
-                                  + Uri.encode(d.optString("destination"))
-                                  + ")")));
-                } catch (Exception e) {
-                  message("No map app is installed.");
-                }
-            });
     }
-    btn(
-        body,
-        end ? "Return to home" : "Leave game",
-        false,
-        () ->
-            new AlertDialog.Builder(this)
-                .setTitle(end ? "Return to home?" : "Leave this game?")
-                .setMessage(
-                    end
-                        ? "Clear the local game session."
-                        : inactive || ending
-                            ? "Leave this device's game view."
-                            : "If you are the last active member of a team, leaving during play"
-                                  + " cancels the game. GPS sharing will stop.")
-                .setNegativeButton("Keep playing", null)
-                .setNeutralButton(
-                    "Forget locally",
-                    (d, w) ->
-                        new AlertDialog.Builder(this)
-                            .setTitle("Forget this device’s session?")
-                            .setMessage(
-                                "Use only for an expired or unreachable lobby. This stops local"
-                                    + " tracking, but will not notify other teams or release your"
-                                    + " server slot.")
-                            .setNegativeButton("Cancel", null)
-                            .setPositiveButton("Forget", (d2, w2) -> leave(true))
-                            .show())
-                .setPositiveButton("Leave", (d, w) -> leave(end))
-                .show());
     updateGame();
   }
 
@@ -1514,11 +1503,24 @@ public class MainActivity extends Activity {
     long age = Math.max(0, System.currentTimeMillis() - session.lastSuccess());
     boolean online = age < 15000;
     long serverNow = s.optLong("server_time") + age;
+    JSONObject economy = s.optJSONObject("economy");
+    String ride = "";
+    if (economy != null && economy.has("tickets")) {
+      String mode = economy.optString("transport");
+      JSONObject ticket = economy.optJSONObject("tickets").optJSONObject(mode);
+      if (!mode.equals("walk")) {
+        JSONObject timers = economy.optJSONObject("timers");
+        long left = Math.max(ticket == null ? 0 : ticket.optLong("until"),
+            timers == null ? 0 : timers.optLong("Golden Ticket")) - serverNow;
+        ride = left > 0 ? " | " + mode + " " + time((left + 999) / 1000) : " | Ticket expired";
+      }
+    }
     connection.setText(
         (online ? "● Connected" : "● Server may be starting / reconnecting…")
             + "  ·  "
-            + (GameService.running ? "GPS service active" : "GPS service off"));
-    connection.setTextColor(online ? TEAL : AMBER);
+            + (GameService.running ? "GPS service active" : "GPS service off") + ride);
+    if (s.optBoolean("seeker_nearby")) connection.append("\nSixth Sense: seeker within 200 m");
+    connection.setTextColor(s.optBoolean("seeker_nearby") ? RED : online ? TEAL : AMBER);
     notifyPlayers(s);
     if (!tab.equals("game")) {
       updateAux(s);
@@ -1586,7 +1588,7 @@ public class MainActivity extends Activity {
         teamsText.append(
             (m.optBoolean("leader") ? "★ " : "")
                 + m.optString("name")
-                + (m.isNull("out") ? (m.optBoolean("ready") ? " ✓  " : " …  ") : " ×  "));
+                + (m.isNull("out") ? (m.optBoolean("offline") ? " (offline)  " : m.optBoolean("ready") ? " ✓  " : " …  ") : " ×  "));
       }
     }
     role.setTextColor(isActive ? AMBER : TEAL);
@@ -1604,7 +1606,7 @@ public class MainActivity extends Activity {
       subrole.setText("See Scores for the final points breakdown.");
     } else if (phase.equals("cancelled")) {
       role.setText("Game cancelled");
-      subrole.setText("An active team left the game.");
+      subrole.setText("The lobby closed before play started.");
     } else if (ending) {
       role.setText("Game ended");
       subrole.setText(
@@ -1667,15 +1669,13 @@ public class MainActivity extends Activity {
       trackButton.setVisibility(GameService.running ? View.GONE : View.VISIBLE);
       gpsText.setText(
           GameService.running
-              ? "GPS on · Stay within 20 m of your leader. 5 min away or 10 min without GPS"
-                    + " eliminates you."
+              ? "GPS on. Stay within 20 m of your leader. 5 minutes away eliminates you."
               : "GPS sharing is off. Enable it before playing.");
       if (s.optLong("away_since") > 0)
         gpsText.append(
             "\nReturn to leader in " + time((s.optLong("away_since") + 300000 - serverNow) / 1000));
       if (s.optLong("last_gps") > 0 && serverNow - s.optLong("last_gps") > 45000)
-        gpsText.append(
-            "\nGPS timeout in " + time((s.optLong("last_gps") + 600000 - serverNow) / 1000));
+        gpsText.append("\nWaiting for GPS. Play resumes automatically with a fresh fix.");
       if (!session.error().isEmpty()) gpsText.setText(gpsText.getText() + "\n" + session.error());
       if (startButton != null) startButton.setEnabled(allReady && online);
     }
@@ -1733,8 +1733,6 @@ public class MainActivity extends Activity {
     String key =
         tab.equals("scores")
             ? array(s, "teams").toString() + array(s, "winning_teams").toString()
-            : tab.equals("logs")
-                ? array(s, "logs").toString()
                 : tab.equals("updates")
                     ? array(s, "review_claims").toString()
                         + ":"
@@ -1742,18 +1740,13 @@ public class MainActivity extends Activity {
                         + ":"
                         + s.optInt("update_count")
                         + ":"
-                        + array(s, "logs").length()
+                        + (s.optBoolean("public_logs") ? array(s, "logs").toString() : "")
                     : s.optJSONObject("economy") == null
                         ? ""
-                        : s.optJSONObject("economy").toString();
+                        : s.optJSONObject("economy").toString() + s.optString("phase") + s.optString("role");
     if (key.equals(auxKey) && aux.getChildCount() > 0) return;
     auxKey = key;
     aux.removeAllViews();
-    if (tab.equals("logs")) {
-      add(aux, text("Activity log", 25, WHITE, true), 0);
-      renderLogs(aux, s);
-      return;
-    }
     if (tab.equals("scores")) {
       add(aux, text("Scoreboard", 25, WHITE, true), 0);
       JSONArray teams = array(s, "teams"), wins = array(s, "winning_teams");
@@ -1796,63 +1789,86 @@ public class MainActivity extends Activity {
       return;
     }
     if (tab.equals("updates")) {
-      add(aux, text("Updates", 25, WHITE, true), 0);
-      add(
-          aux,
-          text(
-              "Each player can vote. Any rejection cancels the claim. Unanswered votes default to"
-                  + " approval after five minutes.",
-              14,
-              MUTED,
-              false),
-          7);
-      JSONArray claims = array(s, "review_claims");
-      if (claims.length() == 0) add(aux, text("No pending photos.", 16, MUTED, false), 18);
-      for (int i = 0; i < claims.length(); i++) {
-        JSONObject p = claims.optJSONObject(i);
-        if (p == null) continue;
-        LinearLayout c = panel();
-        add(aux, c, 10);
-        add(
-            c,
-            text(
-                teamName(s, p.optInt("submitted_by")) + " found " + teamName(s, p.optInt("target")),
-                18,
-                WHITE,
-                true),
-            0);
-        add(
-            c,
-            text(
-                p.optInt("votes")
-                    + "/"
-                    + p.optInt("total_votes")
-                    + " approved · resolves "
-                    + new java.text.SimpleDateFormat("HH:mm:ss", Locale.getDefault())
-                        .format(new java.util.Date(p.optLong("expires_at"))),
-                14,
-                MUTED,
-                false),
-            7);
-        btn(
-            c,
-            p.optBoolean("can_vote") ? "View & vote" : "View photo · approved",
-            p.optBoolean("can_vote"),
-            () -> openReview(p));
+      LinearLayout preview = panel();
+      add(aux, preview, 0);
+      JSONObject latest = s.optJSONObject("latest_update");
+      add(preview, text("Updates", 23, WHITE, true), 0);
+      String summary = "No submissions yet.";
+      if (latest != null) {
+        String title = latest.optString("kind").equals("catch")
+            ? "Catch against " + teamName(s, latest.optInt("target"))
+            : latest.optString("name") + " (+" + latest.optInt("reward") + " tokens)";
+        summary = clock(latest.optLong("time")) + "  " + latest.optString("player")
+            + " (" + teamName(s, latest.optInt("team")) + ")\n" + title
+            + " - " + latest.optString("status");
       }
-      add(aux, text("Game evidence", 20, TEAL, true), 18);
-      LinearLayout history = new LinearLayout(this);
-      history.setOrientation(LinearLayout.VERTICAL);
-      add(aux, history, 0);
-      if (s.optInt("update_count") > 0) loadUpdates(history, s, 2000);
-      else add(history, text("No submissions yet.", 15, MUTED, false), 8);
-      if (!s.optBoolean("public_logs")) {
-        add(aux, text("Your activity", 20, TEAL, true), 18);
+      add(preview, text(summary, 16, WHITE, false), 10);
+      Runnable toggle = () -> {
+        updatesExpanded = !updatesExpanded;
+        auxKey = "";
+        updateAux(session.state());
+      };
+      preview.setOnClickListener(v -> toggle.run());
+      btn(
+          preview,
+          updatesExpanded ? "Hide updates" : "View all updates (" + s.optInt("update_count") + ")",
+          false,
+          toggle);
+      if (updatesExpanded) renderUpdateHistory(s);
+      if (s.optBoolean("public_logs")) {
+        add(aux, text("Activity log", 20, TEAL, true), 18);
         renderLogs(aux, s);
       }
       return;
     }
     renderEconomy(s);
+  }
+
+  private void renderUpdateHistory(JSONObject s) {
+    JSONArray claims = array(s, "review_claims");
+    if (claims.length() > 0) {
+      add(aux, text("Pending catches", 20, TEAL, true), 18);
+      add(aux, text("Any rejection cancels a catch. Unanswered votes count as approvals "
+          + "after five minutes.", 14, MUTED, false), 7);
+    }
+    for (int i = 0; i < claims.length(); i++) {
+      JSONObject p = claims.optJSONObject(i);
+      if (p == null) continue;
+      LinearLayout c = panel();
+      add(aux, c, 10);
+      add(
+          c,
+          text(
+              teamName(s, p.optInt("submitted_by")) + " found " + teamName(s, p.optInt("target")),
+              18,
+              WHITE,
+              true),
+          0);
+      add(
+          c,
+          text(
+              p.optInt("votes")
+                  + "/"
+                  + p.optInt("total_votes")
+                  + " approved · resolves "
+                  + new java.text.SimpleDateFormat("HH:mm:ss", Locale.getDefault())
+                      .format(new java.util.Date(p.optLong("expires_at"))),
+              14,
+              MUTED,
+              false),
+          7);
+      btn(
+          c,
+          p.optBoolean("can_vote") ? "View & vote" : "View photo",
+          p.optBoolean("can_vote"),
+          () -> openReview(p));
+    }
+    add(aux, text("Game evidence", 20, TEAL, true), 18);
+    LinearLayout history = new LinearLayout(this);
+    history.setOrientation(LinearLayout.VERTICAL);
+    add(aux, history, 0);
+    if (s.optInt("update_count") > 0) loadUpdates(history, s, 2000);
+    else add(history, text("No submissions yet.", 15, MUTED, false), 8);
   }
 
   private void renderLogs(LinearLayout l, JSONObject s) {
@@ -1917,65 +1933,9 @@ public class MainActivity extends Activity {
         (s.optString("phase").equals("playing") || s.optString("phase").equals("head_start"))
             && !s.optString("role").equals("eliminated")
             && !s.optString("role").equals("survived");
-    JSONArray items = array(eco, "items"),
-        inventory = array(eco, "inventory"),
-        tasks = array(eco, "challenges"),
-        claims = array(eco, "challenge_claims"),
-        messages = array(eco, "messages");
-    add(aux, text("Shop", 20, WHITE, true), 18);
-    if (items.length() == 0) add(aux, text("No custom items configured.", 14, MUTED, false), 5);
-    for (int i = 0; i < items.length(); i++) {
-      final int index = i;
-      JSONObject item = items.optJSONObject(i);
-      LinearLayout p = panel();
-      add(aux, p, 9);
-      add(
-          p,
-          text(item.optString("name") + " · " + item.optInt("cost") + " tokens", 18, WHITE, true),
-          0);
-      add(
-          p,
-          text(
-              item.optString("kind").toUpperCase(Locale.ROOT)
-                  + " · "
-                  + item.optString("description"),
-              14,
-              MUTED,
-              false),
-          5);
-      int qty = 0;
-      for (int j = 0; j < inventory.length(); j++) {
-        JSONObject q = inventory.optJSONObject(j);
-        if (q.optInt("item") == i) qty = q.optInt("quantity");
-      }
-      Button buy = btn(p, "Buy", true, () -> confirmBuy(index, item));
-      buy.setEnabled(active && eco.optInt("tokens") >= item.optInt("cost"));
-      if (qty > 0) {
-        Button send =
-            btn(p, "Send from inventory (" + qty + ")", false, () -> chooseRecipient(index, item));
-        send.setEnabled(active);
-      }
-    }
-    add(aux, text("Bonuses & curses", 20, WHITE, true), 18);
-    if (messages.length() == 0) add(aux, text("No delivered items yet.", 14, MUTED, false), 5);
-    for (int i = messages.length() - 1; i >= 0; i--) {
-      JSONObject m = messages.optJSONObject(i);
-      LinearLayout p = panel();
-      add(aux, p, 9);
-      add(p, text(m.optString("name") + " · " + m.optString("kind"), 18, WHITE, true), 0);
-      add(
-          p,
-          text(
-              teamName(s, m.optInt("from"))
-                  + " → "
-                  + teamName(s, m.optInt("target"))
-                  + "\n"
-                  + m.optString("description"),
-              14,
-              MUTED,
-              false),
-          6);
-    }
+    JSONArray tasks = array(eco, "challenges"), claims = array(eco, "challenge_claims");
+    if (eco.has("prices")) renderCards(s, eco, active);
+    if (eco.has("tickets")) renderTickets(s, eco, active);
     add(aux, text("Challenges", 20, WHITE, true), 18);
     if (tasks.length() == 0)
       add(aux, text("No custom challenges configured.", 14, MUTED, false), 5);
@@ -1998,95 +1958,245 @@ public class MainActivity extends Activity {
       Button submit =
           btn(
               p,
-              status.equals("approved")
-                  ? "Completed"
-                  : status.equals("pending") ? "Awaiting host review" : "Submit completion",
+              status.equals("approved") ? "Completed" : "Submit completion",
               true,
               () -> submitTask(index));
       submit.setEnabled(active && !status.equals("pending") && !status.equals("approved"));
     }
-    if (s.optBoolean("host") && s.optBoolean("host_approval")) {
-      add(aux, text("Host review", 20, WHITE, true), 18);
-      boolean any = false;
-      for (int i = 0; i < claims.length(); i++) {
-        JSONObject c = claims.optJSONObject(i);
-        if (!c.optString("status").equals("pending")) continue;
-        any = true;
-        int teamId = c.optInt("team"), task = c.optInt("challenge");
-        JSONObject t = tasks.optJSONObject(task);
-        LinearLayout p = panel();
-        add(aux, p, 9);
-        add(
-            p,
-            text(
-                teamName(s, teamId) + " · " + (t == null ? "Challenge" : t.optString("name")),
-                18,
-                WHITE,
-                true),
-            0);
-        add(p, text(c.optString("note"), 14, MUTED, false), 5);
-        if (c.optBoolean("image"))
-          btn(p, "View evidence", false, () -> showEvidence(c.optString("id")));
-        Button
-            yes = btn(p, "Approve & award tokens", true, () -> challengeVote(teamId, task, true)),
-            no = btn(p, "Reject", false, () -> challengeVote(teamId, task, false));
-        boolean playing = s.optString("phase").matches("playing|head_start");
-        yes.setEnabled(playing);
-        no.setEnabled(playing);
+  }
+
+  private void renderTickets(JSONObject s, JSONObject eco, boolean active) {
+    String current = eco.optString("transport");
+    add(aux, text("Team transport  /  " + current.toUpperCase(Locale.ROOT), 19, TEAL, true), 16);
+    add(aux, text("Activate before boarding. Each ticket covers one mode for "
+        + eco.optInt("ticket_minutes") + " minutes. Switching or walking never pauses a timer.",
+        14, MUTED, false), 6);
+    if (!current.equals("walk") && active)
+      btn(aux, "Switch to walking", false, () -> ticketAction("walk", "select", "Walk"));
+    JSONObject timers = eco.optJSONObject("timers");
+    JSONObject locks = eco.optJSONObject("restrictions");
+    boolean task = locks != null && locks.optBoolean("task");
+    boolean golden = timers != null && timers.has("Golden Ticket") && !task;
+    if (task) add(aux, text("Transport locked until all tasks are complete.", 14, AMBER, true), 8);
+    if (golden && active) {
+      add(aux, text("Golden Ticket until " + clock(timers.optLong("Golden Ticket")), 16, TEAL, true), 8);
+      for (String mode : new String[] {"bus", "metro", "tram", "train", "car", "ferry"})
+        if (!mode.equals(current))
+          btn(aux, "Travel by " + mode, false, () -> ticketAction(mode, "select", "Use Golden Ticket"));
+    }
+    for (String mode : MODES) {
+      JSONObject ticket = eco.optJSONObject("tickets").optJSONObject(mode);
+      int price = eco.optJSONObject("ticket_prices").optInt(mode);
+      long until = ticket.optLong("until");
+      boolean running = until > s.optLong("server_time");
+      LinearLayout card = panel();
+      add(aux, card, 8);
+      add(card, text(mode.toUpperCase(Locale.ROOT) + "  /  " + price + " tokens", 17, WHITE, true), 0);
+      add(card, text(ticket.optInt("quantity") + " unused"
+          + (running ? "  /  expires " + clock(until) : ""), 14, MUTED, false), 4);
+      btn(card, "Buy ticket", false, () -> ticketAction(mode, "buy", "Buy for " + price + " tokens", price))
+          .setEnabled(active && eco.optInt("tokens") >= price && (locks == null ||
+              (!locks.optBoolean("tickets") && !(price > 0 && locks.optBoolean("wallet")))));
+      if (active && !task && !golden && running && !mode.equals(current))
+        btn(card, "Resume " + mode, true, () -> ticketAction(mode, "select", "Resume"));
+      if (active && !task && !golden && !running && ticket.optInt("quantity") > 0)
+        btn(card, "Activate " + mode, true, () -> ticketAction(mode, "activate", "Start timer"));
+    }
+    JSONArray flags = array(eco, "movement_flags");
+    if (flags.length() > 0) {
+      add(aux, text("Movement review", 18, AMBER, true), 16);
+      add(aux, text("GPS estimates only. No automatic penalty.", 14, MUTED, false), 4);
+      for (int i = flags.length() - 1; i >= 0; i--) {
+        JSONObject flag = flags.optJSONObject(i);
+        add(aux, text(clock(flag.optLong("time")) + "  " + flag.optString("text"), 14, WHITE, false), 8);
       }
-      if (!any) add(aux, text("No pending challenge submissions.", 14, MUTED, false), 5);
     }
   }
 
-  private void confirmBuy(int index, JSONObject item) {
-    new AlertDialog.Builder(this)
-        .setTitle("Buy " + item.optString("name") + "?")
-        .setMessage(item.optInt("cost") + " tokens")
-        .setNegativeButton("Cancel", null)
-        .setPositiveButton(
-            "Buy",
-            (d, w) -> {
-              try {
-                roomAction("shop/buy", new JSONObject().put("item", index));
-              } catch (Exception e) {
-                error(e.getMessage());
-              }
-            })
-        .show();
+  private void ticketAction(String mode, String action, String label) {
+    ticketAction(mode, action, label, null);
   }
 
-  private void chooseRecipient(int index, JSONObject item) {
-    JSONObject s = session.state();
-    JSONArray ts = array(s, "teams");
-    java.util.ArrayList<Integer> ids = new java.util.ArrayList<>();
-    java.util.ArrayList<String> names = new java.util.ArrayList<>();
-    for (int i = 0; i < ts.length(); i++) {
-      JSONObject t = ts.optJSONObject(i);
-      String r = t.optString("role");
-      if (i != s.optInt("team")
-          && (r.equals("runner") || r.equals("hider") || r.equals("seeker"))) {
-        ids.add(i);
-        names.add(t.optString("name"));
+  private void ticketAction(String mode, String action, String label, Integer quotedPrice) {
+    new AlertDialog.Builder(this)
+        .setTitle("Team transport / " + mode)
+        .setMessage(label + "? This applies to the whole team.")
+        .setNegativeButton("Cancel", null)
+        .setPositiveButton("Confirm", (d, w) -> {
+          try {
+            roomAction("shop/ticket", new JSONObject().put("mode", mode).put("action", action).put("quoted_price", quotedPrice));
+          } catch (Exception e) {
+            error(e.getMessage());
+          }
+        }).show();
+  }
+
+  private void cardAction(String path, String key, String value, String number, int n) {
+    try {
+      JSONObject body = new JSONObject().put(key, value);
+      if (number != null) body.put(number, n);
+      roomAction("cards/" + path, body);
+    } catch (Exception e) {
+      error(e.getMessage());
+    }
+  }
+
+  private void renderCards(JSONObject s, JSONObject eco, boolean active) {
+    JSONObject offer = eco.optJSONObject("offer"), prices = eco.optJSONObject("prices");
+    JSONObject locks = eco.optJSONObject("restrictions");
+    boolean canPlay = active && !locks.optBoolean("power");
+    renderCurses(s, eco, active);
+    add(aux, text("Spin or draw", 20, WHITE, true), 16);
+    if (offer == null) {
+      for (String method : new String[] {"spin", "draw"}) {
+        int cost = prices.optInt(method);
+        String title = (method.equals("spin") ? "Spin" : "Draw two") + " / " + cost + " tokens";
+        String rule = method.equals("spin")
+            ? "Win an eligible Epic or Legendary bonus, or take an immediate curse. Equal odds per card."
+            : "Keep one of two cards. Use bonuses yourself or send a curse to another eligible team.";
+        add(aux, text(rule, 14, MUTED, false), 8);
+        if (method.equals("spin") && eco.optInt("spin_count") > 0) {
+          add(aux, text(eco.optInt("spin_curses") + " of " + eco.optInt("spin_count")
+              + " outcomes are curses for your current role.", 14, AMBER, true), 4);
+        }
+        btn(aux, title, true, () -> new AlertDialog.Builder(this).setTitle(title)
+            .setMessage(rule).setNegativeButton("Cancel", null)
+            .setPositiveButton("Confirm", (d, w) -> cardAction("draw", "method", method, null, 0))
+            .show()).setEnabled(active && !locks.optBoolean("wallet") && eco.optInt("tokens") >= cost);
+      }
+    } else {
+      boolean lucky = offer.optString("method").equals("lucky");
+      add(aux, text(lucky ? "Lucky Spin / choose one outcome. Curses apply to you immediately."
+          : "Choose one card for your team inventory.", 15, AMBER, true), 6);
+      JSONArray options = array(offer, "cards");
+      for (int i = 0; i < options.length(); i++) {
+        final int slot = i;
+        LinearLayout p = cardPanel(options.optJSONObject(i));
+        btn(p, lucky ? "Take outcome" : "Keep card", true,
+            () -> cardAction("pick", "offer", offer.optString("id"), "slot", slot)).setEnabled(active);
       }
     }
-    if (ids.isEmpty()) {
-      message("No other active teams.");
-      return;
+    JSONObject timers = eco.optJSONObject("timers");
+    if (timers != null)
+      for (java.util.Iterator<String> it = timers.keys(); it.hasNext();) {
+        String key = it.next();
+        add(aux, text(key + " until " + clock(timers.optLong(key)), 14, TEAL, true), 8);
+      }
+    JSONArray inventory = array(eco, "inventory");
+    add(aux, text("Team cards", 18, WHITE, true), 14);
+    if (inventory.length() == 0) add(aux, text("No cards held", 14, MUTED, false), 4);
+    for (int i = 0; i < inventory.length(); i++) {
+      JSONObject card = inventory.optJSONObject(i);
+      LinearLayout p = cardPanel(card);
+      JSONArray targets = array(card, "targets");
+      String name = card.optString("name");
+      if (name.equals("Cleanse")) {
+        btn(p, "Remove a curse", true, () -> chooseCleanse(s, eco)).setEnabled(canPlay);
+      } else if (card.optBoolean("automatic")) {
+        add(p, text("Triggers automatically", 14, TEAL, true), 5);
+      } else if (targets.length() == 0) {
+        add(p, text("No eligible recipient right now", 14, MUTED, false), 5);
+      } else {
+        String[] names = new String[targets.length()];
+        for (int j = 0; j < names.length; j++)
+          names[j] = teamName(s, targets.optInt(j)) + " / " + team(s, targets.optInt(j)).optString("role");
+        btn(p, card.optString("kind").equals("curse") ? "Send curse" : "Use bonus", true,
+            () -> new AlertDialog.Builder(this).setTitle(name + " / choose team")
+                .setItems(names, (d, w) -> cardAction("use", "name", name, "target", targets.optInt(w)))
+                .setNegativeButton("Cancel", null).show())
+            .setEnabled(canPlay && !(name.equals("Golden Ticket") && locks.optBoolean("task")));
+      }
     }
-    new AlertDialog.Builder(this)
-        .setTitle("Send " + item.optString("name") + " to…")
-        .setItems(
-            names.toArray(new String[0]),
-            (d, w) -> {
-              try {
-                roomAction(
-                    "shop/use", new JSONObject().put("item", index).put("target", ids.get(w)));
-              } catch (Exception e) {
-                error(e.getMessage());
-              }
-            })
-        .setNegativeButton("Cancel", null)
-        .show();
+    JSONArray history = array(eco, "messages");
+    if (history.length() > 0) {
+      btn(aux, "Card history", false, () -> {
+        StringBuilder log = new StringBuilder();
+        for (int i = history.length() - 1; i >= 0; i--) {
+          JSONObject m = history.optJSONObject(i);
+          log.append(clock(m.optLong("at"))).append(" / ").append(m.optString("action"))
+              .append(" / ").append(m.optString("name")).append("\n")
+              .append(teamName(s, m.optInt("from"))).append(" to ").append(teamName(s, m.optInt("target")))
+              .append("\n").append(m.optString("description")).append("\n\n");
+        }
+        new AlertDialog.Builder(this).setTitle("Card history").setMessage(log)
+            .setPositiveButton("Close", null).show();
+      });
+    }
+  }
+
+  private void chooseCleanse(JSONObject s, JSONObject eco) {
+    JSONArray curses = array(eco, "curses");
+    String[] choices = new String[curses.length() + 1];
+    choices[0] = "Oldest active curse (including hidden)";
+    for (int i = 0; i < curses.length(); i++) choices[i + 1] = curses.optJSONObject(i).optString("name");
+    new AlertDialog.Builder(this).setTitle("Cleanse one curse")
+        .setItems(choices, (d, w) -> {
+          try {
+            JSONObject body = new JSONObject().put("name", "Cleanse").put("target", s.optInt("team"));
+            if (w > 0) body.put("curse_id", curses.optJSONObject(w - 1).optString("id"));
+            roomAction("cards/use", body);
+          } catch (Exception e) {
+            error(e.getMessage());
+          }
+        }).setNegativeButton("Cancel", null).show();
+  }
+
+  private void renderCurses(JSONObject s, JSONObject eco, boolean active) {
+    JSONArray curses = array(eco, "curses"), photos = array(eco, "photos");
+    if (curses.length() > 0) add(aux, text("Active curses", 20, AMBER, true), 12);
+    for (int i = 0; i < curses.length(); i++) {
+      JSONObject curse = curses.optJSONObject(i);
+      String name = curse.optString("name"), id = curse.optString("id");
+      LinearLayout p = cardPanel(curse);
+      long until = curse.optLong("until");
+      if (until > 0)
+        add(p, text("Until " + new java.text.SimpleDateFormat("HH:mm:ss", Locale.getDefault())
+            .format(new java.util.Date(until)), 15, AMBER, true), 6);
+      if (!active) continue;
+      if (name.equals("Say Cheese")) {
+        btn(p, "Share photo with seekers", true, () -> {
+          proofTask = -2;
+          proofCurse = id;
+          proofNote = "Only active seekers receive this photo. Keep people and private details out of the frame.";
+          proofRoom = session.code();
+          openDocument(PROOF, "image/*");
+        });
+      } else if (curse.optString("kind").equals("task curse")) {
+        add(p, text("Herculean Task: disembark at the next safe stop. Complete this task before using transport.",
+            14, AMBER, true), 6);
+        btn(p, "Confirm completion", false, () -> new AlertDialog.Builder(this)
+            .setTitle("Has your team completed " + name + "?")
+            .setMessage("Keep any required evidence to show the other players.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Completed", (d, w) -> curseAction(id, "complete", null)).show());
+      } else if (name.startsWith("Frozen ") && until == 0) {
+        btn(p, "Safely stopped / start timer", true, () -> curseAction(id, "start", null));
+      }
+    }
+    for (int i = photos.length() - 1; i >= 0; i--) {
+      JSONObject photo = photos.optJSONObject(i);
+      btn(aux, "Say Cheese / " + teamName(s, photo.optInt("team")) + " / " + clock(photo.optLong("at")),
+          false, () -> showPhoto("/cards/photos/" + photo.optString("id")));
+    }
+  }
+
+  private void curseAction(String uid, String action, String photo) {
+    try {
+      roomAction("cards/curse", new JSONObject().put("uid", uid).put("action", action).put("photo", photo));
+    } catch (Exception e) {
+      error(e.getMessage());
+    }
+  }
+
+  private LinearLayout cardPanel(JSONObject card) {
+    LinearLayout p = panel();
+    add(aux, p, 8);
+    add(p, text(card.optString("name") + (card.has("quantity") ? " x" + card.optInt("quantity") : ""),
+        18, WHITE, true), 0);
+    add(p, text(card.optString("rarity").toUpperCase(Locale.ROOT) + " / " + card.optString("kind"),
+        13, card.optString("kind").equals("bonus") ? TEAL : AMBER, true), 4);
+    add(p, text(card.optString("description"), 14, MUTED, false), 5);
+    return p;
   }
 
   private static final int IMPORT = 410, PROOF = 411, PDF = 412;
@@ -2239,15 +2349,18 @@ public class MainActivity extends Activity {
                   + " · "
                   + config.getJSONArray("teams").length()
                   + " teams\n"
-                  + array(config, "items").length()
-                  + " items · "
+                  + "Spin " + config.optInt("spin_price", 5)
+                  + " / Draw " + config.optInt("draw_price", 5) + " tokens, "
                   + array(config, "challenges").length()
                   + " challenges\nEnds "
                   + clock(config.getLong("ends_at"))
                   + "\n"
                   + (config.optBoolean("public_logs") ? "Public logs" : "Private logs")
-                  + " · "
-                  + (config.optBoolean("host_approval", true) ? "Host approval" : "Auto approval");
+                  + " - Automatic challenge rewards"
+                  + ("tag".equals(config.optString("mode"))
+                      ? (config.optBoolean("share_destinations")
+                          ? "\nAll teams see every destination" : "\nTeam-only destinations")
+                      : "");
           new AlertDialog.Builder(this)
               .setTitle("Import lobby")
               .setMessage(summary)
@@ -2324,6 +2437,7 @@ public class MainActivity extends Activity {
                 .show());
   }
 
+  private String proofCurse = "";
   private int proofTask = -1;
   private String proofNote = "", proofRoom = "";
 
@@ -2363,7 +2477,8 @@ public class MainActivity extends Activity {
   }
 
   private void attachProof(Uri uri) {
-    if (!session.code().equals(proofRoom) || proofTask < 0) return;
+    if (!session.code().equals(proofRoom) || proofTask == -1) return;
+    final String curse = proofCurse;
     final int index = proofTask;
     final String note = proofNote;
     action(
@@ -2396,7 +2511,11 @@ public class MainActivity extends Activity {
                 .setMessage(note)
                 .setView(photoView(j))
                 .setNegativeButton("Cancel", null)
-                .setPositiveButton("Submit", (d, w) -> sendTask(index, note, j.optString("photo")))
+                .setPositiveButton("Submit", (d, w) -> {
+                  if (!session.code().equals(proofRoom)) return;
+                  if (index == -2) curseAction(curse, "photo", j.optString("photo"));
+                  else sendTask(index, note, j.optString("photo"));
+                })
                 .show());
   }
 
@@ -2411,11 +2530,15 @@ public class MainActivity extends Activity {
   }
 
   private void showEvidence(String id) {
+    showPhoto("/updates/" + id + "/photo");
+  }
+
+  private void showPhoto(String path) {
     String code = session.code(), token = session.token();
     action(
         () ->
             Api.call(
-                session.base(), "GET", "/rooms/" + code + "/updates/" + id + "/photo", token, null),
+                session.base(), "GET", "/rooms/" + code + path, token, null),
         j ->
             new AlertDialog.Builder(this)
                 .setTitle("Evidence")
@@ -2508,6 +2631,35 @@ public class MainActivity extends Activity {
         || busy
         || System.currentTimeMillis() < nextPopup
         || popup != null && popup.isShowing()) return;
+    JSONObject eco = s.optJSONObject("economy");
+    if (eco != null) {
+      JSONArray history = array(eco, "messages");
+      String cardKey = "card-" + session.code();
+      if (history.length() > 0) {
+        JSONObject last = history.optJSONObject(history.length() - 1);
+        String id = last.optString("id");
+        if (!id.equals(session.p.getString(cardKey, ""))) {
+          session.p.edit().putString(cardKey, id).apply();
+          popup = new AlertDialog.Builder(this)
+              .setTitle(last.optString("action") + " / " + last.optString("name"))
+              .setMessage(teamName(s, last.optInt("target")) + "\n" + last.optString("description"))
+              .setPositiveButton("OK", null).show();
+          return;
+        }
+      }
+      JSONArray flags = array(eco, "movement_flags");
+      String flagKey = "movement-" + session.code();
+      if (flags.length() > 0) {
+        JSONObject last = flags.optJSONObject(flags.length() - 1);
+        if (last.optLong("time") > session.p.getLong(flagKey, 0)) {
+          popup = new AlertDialog.Builder(this).setTitle("Movement review")
+              .setMessage(last.optString("text") + " See Tokens for all flags. No penalty applied.")
+              .setPositiveButton("OK", null).show();
+          session.p.edit().putLong(flagKey, last.optLong("time")).apply();
+          return;
+        }
+      }
+    }
     JSONArray alerts = array(s, "alerts");
     String key = "alerts" + session.code();
     int seen = session.p.getInt(key, 0);
@@ -2517,7 +2669,7 @@ public class MainActivity extends Activity {
         info.append(alerts.optJSONObject(i).optString("text")).append("\n");
       popup =
           new AlertDialog.Builder(this)
-              .setTitle("Elimination")
+              .setTitle("Player status")
               .setMessage(info)
               .setPositiveButton("OK", null)
               .show();
@@ -2550,22 +2702,12 @@ public class MainActivity extends Activity {
               (m.optBoolean("leader") ? "★ " : "")
                   + m.optString("name")
                   + (m.isNull("out")
-                      ? (m.optBoolean("ready") ? " · GPS ready" : " · no recent GPS")
+                      ? (m.optBoolean("offline") ? " (offline)  " : m.optBoolean("ready") ? " · GPS ready" : " · no recent GPS")
                       : " · " + m.optString("out")),
               14,
               MUTED,
               false),
           3);
-    }
-  }
-
-  private void challengeVote(int team, int task, boolean yes) {
-    try {
-      roomAction(
-          "challenges/decision",
-          new JSONObject().put("team", team).put("challenge", task).put("accept", yes));
-    } catch (Exception e) {
-      error(e.getMessage());
     }
   }
 
@@ -2581,7 +2723,7 @@ public class MainActivity extends Activity {
         JSONObject p = s.optJSONObject(k);
         if (p != null) filtered.put(k, p);
       }
-      for (String k : new String[] {"runner_positions", "seeker_positions", "revealed_positions"}) {
+      for (String k : new String[] {"card_positions", "runner_positions", "metro_positions", "seeker_positions", "revealed_positions", "other_destinations"}) {
         JSONArray positions = s.optJSONArray(k);
         if (positions != null) filtered.put(k, positions);
       }
@@ -2852,7 +2994,29 @@ public class MainActivity extends Activity {
     action(
         () -> Api.call(base, "POST", "/rooms/" + code + "/" + endpoint, token, data),
         r -> {
+          JSONObject wheel = r.optJSONObject("wheel");
+          r.remove("wheel");
           session.save(token, r);
+          if (wheel != null && resumed) {
+            JSONObject outcome = wheel.optJSONObject("outcome");
+            session.p.edit().putString("card-" + code, outcome.optString("id")).apply();
+            popup = new AlertDialog.Builder(this).setTitle("Team spin")
+                .setView(new CardWheel(this, wheel))
+                .setPositiveButton("Close", null).show();
+            AlertDialog dialog = popup;
+            ui.postDelayed(() -> {
+              if (dialog.isShowing()) {
+                dialog.setTitle(outcome.optString("action") + " / " + outcome.optString("name"));
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setText("Details");
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+                  dialog.dismiss();
+                  popup = new AlertDialog.Builder(this).setTitle(outcome.optString("name"))
+                      .setMessage(outcome.optString("description"))
+                      .setPositiveButton("OK", null).show();
+                });
+              }
+            }, 2000);
+          }
           showGame();
         });
   }
@@ -2884,8 +3048,11 @@ public class MainActivity extends Activity {
             "This phone sends precise location to your private game server while the service is"
                 + " running, including when the screen is locked. Tag seekers receive unprotected"
                 + " runner locations and, if enabled, other seekers. Hide & Seek may reveal hiders"
-                + " who remain outside the zone. All teams can review catch photos. Tracking is"
-                + " required during play. A 10-minute GPS gap or more than 5 minutes over 20 m from"
+                + " who remain outside the zone. Radar Pulse reveals teams within 300 m for one minute."
+                + " Inside Information can reveal a chosen seeker for five minutes."
+                + " Wanted reveals a hider for a minute and Tick Tock shares their zone quarter."
+                + " All teams can review catch photos. Tracking is"
+                + " required during play. After 10 minutes without GPS you appear offline. More than 5 minutes over 20 m from"
                 + " the leader eliminates you. Evidence is visible to all players and can be saved"
                 + " as a PDF. Location data is removed when the game ends or expires.")
         .setNegativeButton("Cancel", null)

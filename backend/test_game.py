@@ -3,6 +3,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 from PIL import Image
 import main
+import cards
 
 img = Image.new("RGB", (128, 128), (34, 125, 155))
 buf = io.BytesIO()
@@ -398,7 +399,7 @@ class GameTests(unittest.TestCase):
         self.time += 14000
         self.assertEqual(self.state(0)["winning_teams"], [0, 1])
 
-    def test_economy_purchase_send_and_automatic_challenge(self):
+    def test_no_direct_purchase_and_automatic_challenge(self):
         self.setup_room(
             starting_tokens=3,
             items=[
@@ -416,7 +417,7 @@ class GameTests(unittest.TestCase):
         )
         self.start()
         self.live()
-        self.assertEqual(self.post(1, "/shop/buy", {"item": 0}).status_code, 409)
+        self.assertEqual(self.post(1, "/shop/buy", {"item": 0}).status_code, 404)
         self.assertEqual(
             self.post(
                 1, "/challenges/submit", {"challenge": 0, "note": "done"}
@@ -428,22 +429,402 @@ class GameTests(unittest.TestCase):
         self.assertEqual(self.state(2)["latest_update"]["status"], "approved")
         self.assertEqual(self.post(1, "/challenges/submit", {"challenge": 0}).status_code, 409)
         self.assertEqual(self.state(1)["economy"]["tokens"], 8)
-        self.assertEqual(self.post(1, "/shop/buy", {"item": 0}).status_code, 200)
-        self.assertEqual(self.state(1)["economy"]["tokens"], 4)
-        self.assertEqual(
-            self.post(1, "/shop/use", {"item": 0, "target": 1}).status_code, 400
-        )
-        self.assertEqual(
-            self.post(1, "/shop/use", {"item": 0, "target": 2}).status_code, 200
-        )
+        self.assertEqual(self.post(1, "/shop/buy", {"item": 0}).status_code, 404)
+        self.assertEqual(self.state(1)["economy"]["tokens"], 8)
         self.assertEqual(self.state(1)["economy"]["inventory"], [])
-        self.assertEqual(
-            self.state(2)["economy"]["messages"][0]["type_key"], "manual_curse"
-        )
-        self.assertEqual(self.state(3)["economy"]["messages"], [])
-        self.assertEqual(
-            self.post(1, "/shop/use", {"item": 0, "target": 2}).status_code, 409
-        )
+
+    def grant(self, index, name):
+        main.ROOMS[self.code]["teams"][index]["inventory"][name] = 1
+
+    def play_card(self, index, name, target=None, status=200):
+        result = self.post(index, "/cards/use", dict(
+            name=name, target=index if target is None else target))
+        self.assertEqual(result.status_code, status, result.text)
+        return result.json()
+
+    def test_card_draw_and_replay(self):
+        self.setup_room(starting_tokens=9, draw_price=4)
+        self.start()
+        self.live()
+        with patch("cards.secrets.choice", side_effect=lambda pool: next((c for c in pool if c["name"] == "Inflation I"), pool[0])):
+            eco = self.post(1, "/cards/draw", dict(method="draw")).json()["economy"]
+        self.assertEqual(eco["tokens"], 5)
+        offer = eco["offer"]
+        self.assertNotEqual(*offer["cards"])
+        self.assertEqual(offer["cards"][0]["kind"], "curse")
+        self.assertEqual(self.post(1, "/cards/draw", dict(method="spin")).status_code, 409)
+        self.assertIsNone(self.state(2)["economy"]["offer"])
+        pick = dict(offer=offer["id"], slot=0)
+        self.assertEqual(self.post(2, "/cards/pick", pick).status_code, 409)
+        self.assertEqual(self.post(1, "/cards/pick", pick).status_code, 200)
+        self.assertEqual(self.post(1, "/cards/pick", pick).status_code, 409)
+        self.play_card(1, "Inflation I", status=409)
+        self.play_card(1, "Inflation I", 2)
+        self.assertEqual(self.state(2)["economy"]["messages"][-1]["action"], "Cursed")
+        self.assertFalse(self.state(3)["economy"]["messages"])
+        self.play_card(1, "Inflation I", 2, 409)
+
+    def test_spin_and_shield(self):
+        self.setup_room(starting_tokens=6, spin_price=3)
+        self.start()
+        self.live()
+        self.grant(1, "Curse Shield")
+        with patch("cards.secrets.choice", side_effect=lambda pool: next((c for c in pool if c["name"] == "Inflation I"), pool[0])):
+            for action in ("Blocked by Curse Shield", "Cursed"):
+                response = self.post(1, "/cards/draw", dict(method="spin")).json()
+                wheel = response["wheel"]
+                self.assertEqual(wheel["slices"][wheel["index"]]["kind"], "curse")
+                eco = response["economy"]
+                self.assertEqual(eco["messages"][-1]["action"], action)
+                self.assertFalse(eco["inventory"])
+        self.assertEqual(eco["tokens"], 0)
+        self.assertEqual(self.post(1, "/cards/draw", dict(method="spin")).status_code, 409)
+
+    def test_lucky_spin_and_golden_ticket(self):
+        self.setup_room()
+        self.start()
+        self.live()
+        self.grant(1, "Lucky Spin")
+        with patch("cards.secrets.choice", side_effect=lambda pool: next(c for c in pool if c["name"] == "Golden Ticket")):
+            offer = self.play_card(1, "Lucky Spin")["economy"]["offer"]
+        self.assertEqual(len(offer["cards"]), 2)
+        self.post(1, "/cards/pick", dict(offer=offer["id"], slot=1))
+        self.ticket("car", "select", 409)
+        self.ticket("car", "buy", 400)
+        self.play_card(1, "Golden Ticket", 2, 409)
+        self.play_card(1, "Golden Ticket")
+        for mode in ("car", "ferry", "train", "metro", "bus", "tram"):
+            self.assertEqual(self.ticket(mode, "select")["transport"], mode)
+        self.assertEqual(self.state(1)["economy"]["tokens"], 0)
+
+    def test_visibility_cards_and_swap(self):
+        self.setup_room()
+        self.start()
+        self.live()
+        for name in ("Ghost Mode", "Inside Information", "Sixth Sense"):
+            self.grant(1, name)
+        self.grant(2, "Quick Escape")
+        self.grant(2, "Radar Pulse")
+        result = self.play_card(1, "Sixth Sense")
+        self.assertTrue(result["seeker_nearby"])
+        self.assertFalse(result["card_positions"])
+        self.play_card(1, "Inside Information", 0, 409)
+        result = self.play_card(1, "Inside Information", 2)
+        self.assertEqual([p["index"] for p in result["card_positions"]], [2])
+        self.play_card(1, "Ghost Mode")
+        result = self.play_card(2, "Radar Pulse")
+        self.assertEqual([p["index"] for p in result["runner_positions"]], [0])
+        self.assertEqual({p["index"]: p["same_role"] for p in result["card_positions"]},
+                         {0: False, 3: True})
+        self.assertIsNotNone(self.state(1)["own_position"])
+        self.confirmed(2, 1)
+        self.assertEqual(self.state(2)["own_protected_until"], self.time + 22500)
+        self.assertFalse(self.state(1)["economy"]["timers"])
+        self.grant(1, "Ghost Mode")
+        self.play_card(1, "Ghost Mode", status=409)
+
+    def test_card_range_and_expiry(self):
+        self.setup_room(ends_at=self.time + 7200000)
+        self.start()
+        self.live()
+        self.time += 1000
+        self.send(2, 40.7224)
+        self.send(3, 40.725)
+        for name in ("Golden Ticket", "Ghost Mode", "Sixth Sense", "Radar Pulse"):
+            self.grant(1, name)
+            result = self.play_card(1, name)
+        self.assertFalse(result["seeker_nearby"])
+        self.assertEqual({p["index"] for p in result["card_positions"]}, {0, 2})
+        self.ticket("ferry", "select")
+        self.time += 60000
+        self.send(1)
+        self.send(2)
+        self.assertFalse(self.state(1)["card_positions"])
+        self.assertTrue(self.state(1)["seeker_nearby"])
+        self.time += 240000
+        self.send(1)
+        self.assertEqual([p["index"] for p in self.state(2)["runner_positions"]], [1])
+        self.time += 3300000
+        eco = self.state(1)["economy"]
+        self.assertFalse(eco["timers"])
+        self.assertEqual(eco["transport"], "walk")
+
+    def test_borrowed_time_only_outside(self):
+        self.setup_room("hide")
+        self.start()
+        self.live()
+        self.grant(1, "Ghost Mode")
+        self.play_card(1, "Ghost Mode", status=409)
+        self.grant(1, "Borrowed Time")
+        self.play_card(1, "Borrowed Time", status=409)
+        self.time += 1000
+        self.send(1, 40.75)
+        self.assertEqual(self.play_card(1, "Borrowed Time")["outside_seconds_remaining"], 330)
+        self.time += 31000
+        self.send(1, 40.75)
+        self.assertEqual(self.state(1)["role"], "hider")
+
+    def test_task_chain_and_recipient_rules(self):
+        self.setup_room()
+        self.start()
+        self.live()
+        def card(name, kind):
+            return dict(name=name, kind=kind, rarity="legendary", tag="runner",
+                        hide="unavailable", description="Test")
+        extra = {"Herculean Task": card("Herculean Task", "curse"),
+                 "Trial": card("Trial", "task curse"), "Prize": card("Prize", "bonus")}
+        with patch.dict(cards.DECK, extra), patch("cards.secrets.choice", return_value=extra["Trial"]):
+            room = main.ROOMS[self.code]
+            spin = [c["name"] for c in cards.pool(room, 1, True)]
+            draw = [c["name"] for c in cards.pool(room, 2, False)]
+            self.assertNotIn("Trial", spin + draw)
+            self.assertIn("Prize", spin)
+            self.assertNotIn("Prize", draw)
+            self.assertIn("Herculean Task", draw)
+            self.grant(2, "Herculean Task")
+            self.play_card(2, "Herculean Task", 3, 409)
+            self.play_card(2, "Herculean Task", 1)
+            self.assertEqual(self.state(1)["economy"]["messages"][-1]["name"], "Trial")
+
+    def cast(self, name, target=1, sender=2):
+        self.grant(sender, name)
+        self.play_card(sender, name, target)
+        return self.state(target)["economy"]
+
+    def test_configured_costs_and_inflation(self):
+        self.setup_room(starting_tokens=50, ticket_prices=dict(bus=7), spin_price=4, draw_price=8)
+        self.start()
+        self.live()
+        eco = self.cast("Inflation I")
+        self.assertEqual(eco["ticket_prices"]["bus"], 9)
+        self.assertEqual(eco["prices"], dict(spin=4, draw=8))
+        self.cast("Inflation II")
+        stale = dict(quoted_price=7, mode="bus", action="buy")
+        self.assertEqual(self.post(1, "/shop/ticket", stale).status_code, 409)
+        self.assertEqual(self.ticket("bus", "buy")["tokens"], 41)
+        self.assertEqual(self.ticket("bus", "buy")["tokens"], 27)
+        self.assertEqual(self.ticket("bus", "buy")["tokens"], 20)
+        self.cast(cards.BOOTS)
+        self.ticket("bus", "buy", 409)
+        self.ticket("bus", "activate")
+        self.cast("Locked Wallet")
+        for method in ("spin", "draw"):
+            self.assertEqual(self.post(1, "/cards/draw", dict(method=method)).status_code, 409)
+        self.time += 600000
+        self.ticket("bus", "buy", 409)
+        self.assertEqual(self.post(1, "/cards/draw", dict(method="draw")).json()["economy"]["tokens"], 12)
+        self.time += 300000
+        self.assertEqual(self.ticket("bus", "buy")["tokens"], 5)
+
+    def test_financial_curses(self):
+        self.setup_room(starting_tokens=100, spin_price=10)
+        self.start()
+        self.live()
+        self.assertEqual(self.cast("Hostile Takeover")["tokens"], 20)
+        self.assertEqual(self.state(2)["economy"]["tokens"], 150)
+        self.assertEqual(self.cast("Bankruptcy")["tokens"], 14)
+        self.assertEqual(self.cast("Bankruptcy II")["tokens"], 7)
+        with patch("cards.secrets.choice", return_value=cards.DECK["Hostile Takeover"]):
+            eco = self.post(0, "/cards/draw", dict(method="spin")).json()["economy"]
+        self.assertEqual(eco["tokens"], 18)
+
+    def test_power_outage_and_cleanse(self):
+        self.setup_room()
+        self.start()
+        self.live()
+        self.cast("Power Outage")
+        self.grant(1, "Cleanse")
+        self.grant(1, "Inflation I")
+        self.play_card(1, "Cleanse", status=409)
+        self.play_card(1, "Inflation I", 3, 409)
+        self.time += 600000
+        self.cast("Inflation I")
+        uid = self.cast("Locked Wallet")["curses"][-1]["id"]
+        result = self.post(1, "/cards/use", dict(name="Cleanse", target=1, curse_id=uid))
+        self.assertEqual([c["name"] for c in result.json()["economy"]["curses"]], ["Inflation I"])
+
+    def test_hidden_trap_and_eligible_random_curse(self):
+        self.setup_room(starting_tokens=20)
+        self.start()
+        self.live()
+        self.assertNotIn("Trojan Horse", str(self.cast("Trojan Horse")))
+        def choose(pool):
+            names = [c["name"] for c in pool]
+            self.assertNotIn("Wanted", names)
+            self.assertNotIn("Signal Lost", names)
+            self.assertFalse(any(c["kind"] == "task curse" for c in pool))
+            return cards.DECK["Cleanse" if "Cleanse" in names else "Locked Wallet"]
+        with patch("cards.secrets.choice", side_effect=choose):
+            response = self.post(1, "/cards/draw", dict(method="spin")).json()
+        self.assertNotIn("Trojan Horse", str(response))
+        self.assertTrue(response["economy"]["restrictions"]["wallet"])
+        self.play_card(1, "Cleanse")
+        self.assertIsNone(cards.effect(main.ROOMS[self.code]["teams"][1], "Trojan Horse"))
+
+    def test_frozen_safe_start(self):
+        self.setup_room()
+        self.start()
+        self.live()
+        for name, minutes in cards.FROZEN.items():
+            curse = self.cast(name)["curses"][-1]
+            self.assertEqual(curse["until"], 0)
+            self.time += 60000
+            body = dict(action="start", uid=curse["id"])
+            self.assertEqual(self.post(2, "/cards/curse", body).status_code, 409)
+            result = self.post(1, "/cards/curse", body).json()
+            self.assertEqual(result["economy"]["curses"][0]["until"], self.time + minutes * 60000)
+            self.assertEqual(self.post(1, "/cards/curse", body).status_code, 409)
+            self.time += minutes * 60000
+            self.assertFalse(self.state(1)["economy"]["curses"])
+
+    def test_task_enforces_transport_lock(self):
+        self.setup_room(starting_tokens=50)
+        self.start()
+        self.live()
+        self.ticket("tram", "buy")
+        self.grant(1, "Golden Ticket")
+        self.play_card(1, "Golden Ticket")
+        self.ticket("car", "select")
+        with patch("cards.secrets.choice", side_effect=[cards.DECK["The Alphabet"], "B"]):
+            eco = self.cast("Herculean Task")
+        self.assertEqual(eco["transport"], "walk")
+        task = eco["curses"][0]
+        self.assertIn("Letter: B", task["description"])
+        self.ticket("car", "select", 409)
+        self.ticket("tram", "activate", 409)
+        self.ticket("tram", "buy", 409)
+        body = dict(action="complete", uid=task["id"])
+        self.assertEqual(self.post(2, "/cards/curse", body).status_code, 409)
+        self.assertEqual(self.post(1, "/cards/curse", body).status_code, 200)
+        self.ticket("car", "select")
+        with patch("cards.secrets.choice", return_value=cards.DECK["The Scavenger"]):
+            task = self.cast("Herculean Task")["curses"][0]
+        self.assertEqual(len(set(task["description"].split("Find: ")[1].split(", "))), 3)
+
+    def test_say_cheese_scope_and_deadline(self):
+        self.setup_room(public_logs=True)
+        self.start()
+        self.live()
+        uid = self.cast("Say Cheese")["curses"][0]["id"]
+        body = dict(uid=uid, action="photo", photo=PHOTO)
+        self.assertEqual(self.post(0, "/cards/curse", body).status_code, 409)
+        self.assertEqual(self.post(1, "/cards/curse", body).status_code, 200)
+        self.assertEqual(self.post(1, "/cards/curse", body).status_code, 409)
+        for i in range(4):
+            path = self.path("/cards/photos/" + uid)
+            self.assertEqual(self.client.get(path, headers=self.headers(i)).status_code, 200 if i >= 2 else 404)
+        self.assertEqual(self.client.get(self.path("/updates/" + uid + "/photo"),
+                                         headers=self.headers(0)).status_code, 404)
+        body["uid"] = self.cast("Say Cheese")["curses"][0]["id"]
+        self.time += 180000
+        self.assertEqual(self.post(1, "/cards/curse", body).status_code, 409)
+
+    def test_signal_lost_hides_radar_opponents(self):
+        self.setup_room()
+        self.start()
+        self.live()
+        self.grant(2, "Radar Pulse")
+        self.play_card(2, "Radar Pulse")
+        self.cast("Signal Lost", 2, 1)
+        result = self.state(2)
+        self.assertFalse(result["runner_positions"])
+        self.assertEqual([p["index"] for p in result["card_positions"]], [3])
+        self.time += 300000
+        self.send(1)
+        self.assertTrue(self.state(2)["runner_positions"])
+
+    def test_hide_only_curses(self):
+        self.setup_room("hide")
+        self.start()
+        self.live()
+        self.cast("Tick Tock")
+        self.assertIn("quarter", self.state(3)["economy"]["messages"][-1]["description"])
+        self.assertFalse(self.state(3)["revealed_positions"])
+        self.cast("Wanted")
+        self.assertEqual(self.state(3)["revealed_positions"][0]["index"], 1)
+        self.assertFalse(self.state(0)["revealed_positions"])
+        self.time += 60000
+        self.send(1)
+        self.assertFalse(self.state(3)["revealed_positions"])
+
+    def ticket(self, mode, action, status=200):
+        response = self.post(1, "/shop/ticket", dict(mode=mode, action=action))
+        self.assertEqual(response.status_code, status, response.text)
+        if status == 200:
+            return response.json()["economy"]
+
+    def test_ticket_inventory_and_independent_expiry(self):
+        prices = dict(bus=2, metro=3, train=4, tram=1)
+        self.setup_room(starting_tokens=10, ticket_prices=prices)
+        self.ticket("metro", "buy", 409)
+        self.start()
+        self.live()
+        balance = 10
+        for mode, price in prices.items():
+            balance -= price
+            self.assertEqual(self.ticket(mode, "buy")["tokens"], balance)
+        self.ticket("bus", "buy", 409)
+        self.ticket("bus", "select", 409)
+        bus = self.ticket("bus", "activate")["tickets"]["bus"]
+        self.assertEqual(bus["quantity"], 0)
+        self.ticket("bus", "activate", 409)
+        self.time += 60000
+        self.ticket("metro", "activate")
+        self.ticket("walk", "select")
+        self.assertEqual(self.ticket("bus", "select")["tickets"]["bus"], bus)
+        self.time = bus["until"]
+        self.assertEqual(self.state(1)["economy"]["transport"], "walk")
+        self.ticket("bus", "select", 409)
+        self.assertEqual(self.ticket("metro", "select")["transport"], "metro")
+
+    def test_movement_flags_are_private_and_ticket_specific(self):
+        self.setup_room(starting_tokens=20, public_logs=True)
+        self.start()
+        self.live()
+        def travel(step):
+            for i in range(4):
+                self.time += 15000
+                self.send(1, 40.7 + i * step)
+            return self.state(1)["economy"]["movement_flags"]
+
+        self.assertEqual(len(travel(.002)), 1)
+        self.assertEqual(len(self.state(0)["economy"]["movement_flags"]), 1)
+        self.assertFalse(self.state(2)["economy"]["movement_flags"])
+        self.ticket("bus", "buy")
+        self.ticket("bus", "activate")
+        self.assertEqual(len(travel(.002)), 1)
+        self.assertIn("bus ticket", travel(.006)[-1]["text"])
+        self.ticket("train", "buy")
+        self.ticket("train", "activate")
+        self.assertEqual(len(travel(.006)), 2)
+
+    def test_metro_gap_and_expiry(self):
+        self.setup_room(starting_tokens=5)
+        self.start()
+        self.live()
+        self.ticket("metro", "buy")
+        self.ticket("metro", "activate")
+        self.time += 610000
+        self.assertFalse(self.state(1)["teams"][1]["members"][0]["offline"])
+        seeker = self.state(2)
+        self.assertEqual([p["index"] for p in seeker["metro_positions"]], [1])
+        self.assertFalse(seeker["runner_positions"])
+        self.assertFalse(self.state(0)["metro_positions"])
+        self.send(1, 40.82)
+        self.assertFalse(self.state(2)["metro_positions"])
+        self.assertFalse(self.state(1)["economy"]["movement_flags"])
+        self.time += 1200000
+        self.assertTrue(self.state(1)["teams"][1]["members"][0]["offline"])
+
+    def test_tag_finish_radius(self):
+        self.setup_room()
+        self.start()
+        self.live()
+        d = self.state(1)["destination"]
+        for metres, phase in [(21, "playing"), (19, "finished")]:
+            self.time += 1000
+            self.send(1, d["lat"] + metres / 111195, d["lon"])
+            self.assertEqual(self.state(0)["phase"], phase)
 
     def test_early_tag_win_preserves_other_photo_review(self):
         self.setup_room()
