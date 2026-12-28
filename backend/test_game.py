@@ -446,7 +446,7 @@ class GameTests(unittest.TestCase):
         self.setup_room(starting_tokens=9, draw_price=4)
         self.start()
         self.live()
-        with patch("cards.secrets.choice", side_effect=lambda pool: next((c for c in pool if c["name"] == "Inflation I"), pool[0])):
+        with patch("cards.weighted_pick", side_effect=lambda pool: next((c for c in pool if c["name"] == "Inflation I"), pool[0])):
             eco = self.post(1, "/cards/draw", dict(method="draw")).json()["economy"]
         self.assertEqual(eco["tokens"], 5)
         offer = eco["offer"]
@@ -470,7 +470,7 @@ class GameTests(unittest.TestCase):
         self.start()
         self.live()
         self.grant(1, "Curse Shield")
-        with patch("cards.secrets.choice", side_effect=lambda pool: next((c for c in pool if c["name"] == "Inflation I"), pool[0])):
+        with patch("cards.weighted_pick", side_effect=lambda pool: next((c for c in pool if c["name"] == "Inflation I"), pool[0])):
             for action in ("Blocked by Curse Shield", "Cursed"):
                 response = self.post(1, "/cards/draw", dict(method="spin")).json()
                 wheel = response["wheel"]
@@ -487,16 +487,16 @@ class GameTests(unittest.TestCase):
         self.start()
         self.live()
         self.grant(1, "Lucky Spin")
-        with patch("cards.secrets.choice", side_effect=lambda pool: next(c for c in pool if c["name"] == "Golden Ticket")):
+        with patch("cards.weighted_pick", side_effect=lambda pool: next(c for c in pool if c["name"] == "Golden Ticket")):
             offer = self.play_card(1, "Lucky Spin")["economy"]["offer"]
         self.assertEqual(len(offer["cards"]), 2)
         self.post(1, "/cards/pick", dict(offer=offer["id"], slot=1))
         self.ticket("car", "select", 409)
         self.ticket("car", "buy", 400)
         self.play_card(1, "Golden Ticket", 2, 409)
-        self.play_card(1, "Golden Ticket")
+        self.assertEqual(self.play_card(1, "Golden Ticket")["economy"]["transport"], "golden ticket")
         for mode in ("car", "ferry", "train", "metro", "bus", "tram"):
-            self.assertEqual(self.ticket(mode, "select")["transport"], mode)
+            self.assertEqual(self.ticket(mode, "select")["transport"], "golden ticket")
         self.assertEqual(self.state(1)["economy"]["tokens"], 0)
 
     def test_visibility_cards_and_swap(self):
@@ -594,29 +594,29 @@ class GameTests(unittest.TestCase):
         return self.state(target)["economy"]
 
     def test_configured_costs_and_inflation(self):
-        self.setup_room(starting_tokens=50, ticket_prices=dict(bus=7), spin_price=4, draw_price=8)
+        self.setup_room(starting_tokens=50, ticket_prices=dict(tram=7), spin_price=4, draw_price=8)
         self.start()
         self.live()
         eco = self.cast("Inflation I")
-        self.assertEqual(eco["ticket_prices"]["bus"], 9)
+        self.assertEqual(eco["ticket_prices"]["tram"], 9)
         self.assertEqual(eco["prices"], dict(spin=4, draw=8))
         self.cast("Inflation II")
-        stale = dict(quoted_price=7, mode="bus", action="buy")
+        stale = dict(quoted_price=7, mode="tram", action="buy")
         self.assertEqual(self.post(1, "/shop/ticket", stale).status_code, 409)
-        self.assertEqual(self.ticket("bus", "buy")["tokens"], 41)
-        self.assertEqual(self.ticket("bus", "buy")["tokens"], 27)
-        self.assertEqual(self.ticket("bus", "buy")["tokens"], 20)
+        self.assertEqual(self.ticket("tram", "buy")["tokens"], 41)
+        self.assertEqual(self.ticket("tram", "buy")["tokens"], 27)
+        self.assertEqual(self.ticket("tram", "buy")["tokens"], 20)
         self.cast(cards.BOOTS)
-        self.ticket("bus", "buy", 409)
-        self.ticket("bus", "activate")
+        self.ticket("tram", "buy", 409)
+        self.ticket("tram", "activate")
         self.cast("Locked Wallet")
         for method in ("spin", "draw"):
             self.assertEqual(self.post(1, "/cards/draw", dict(method=method)).status_code, 409)
         self.time += 600000
-        self.ticket("bus", "buy", 409)
+        self.ticket("tram", "buy", 409)
         self.assertEqual(self.post(1, "/cards/draw", dict(method="draw")).json()["economy"]["tokens"], 12)
         self.time += 300000
-        self.assertEqual(self.ticket("bus", "buy")["tokens"], 5)
+        self.assertEqual(self.ticket("tram", "buy")["tokens"], 5)
 
     def test_financial_curses(self):
         self.setup_room(starting_tokens=100, spin_price=10)
@@ -626,7 +626,7 @@ class GameTests(unittest.TestCase):
         self.assertEqual(self.state(2)["economy"]["tokens"], 150)
         self.assertEqual(self.cast("Bankruptcy")["tokens"], 14)
         self.assertEqual(self.cast("Bankruptcy II")["tokens"], 7)
-        with patch("cards.secrets.choice", return_value=cards.DECK["Hostile Takeover"]):
+        with patch("cards.spin_pick", return_value=cards.DECK["Hostile Takeover"]):
             eco = self.post(0, "/cards/draw", dict(method="spin")).json()["economy"]
         self.assertEqual(eco["tokens"], 18)
 
@@ -657,12 +657,82 @@ class GameTests(unittest.TestCase):
             self.assertNotIn("Signal Lost", names)
             self.assertFalse(any(c["kind"] == "task curse" for c in pool))
             return cards.DECK["Cleanse" if "Cleanse" in names else "Locked Wallet"]
-        with patch("cards.secrets.choice", side_effect=choose):
+        with patch("cards.spin_pick", return_value=cards.DECK["Cleanse"]), patch("cards.secrets.choice", side_effect=choose):
             response = self.post(1, "/cards/draw", dict(method="spin")).json()
         self.assertNotIn("Trojan Horse", str(response))
         self.assertTrue(response["economy"]["restrictions"]["wallet"])
-        self.play_card(1, "Cleanse")
         self.assertIsNone(cards.effect(main.ROOMS[self.code]["teams"][1], "Trojan Horse"))
+        self.play_card(1, "Cleanse")
+
+    def test_frozen_warns_only_on_reliable_active_motion(self):
+        self.setup_room()
+        self.start()
+        self.live()
+        eco = self.cast("Frozen I")
+        self.assertTrue(eco["messages"][-1]["acknowledge"])
+        self.time += 15000
+        self.send(1, 40.7205)
+        self.assertFalse(self.state(1)["economy"]["movement_flags"])
+        body = dict(action="start", uid=eco["curses"][0]["id"])
+        self.assertEqual(self.post(1, "/cards/curse", body).status_code, 200)
+        self.time += 45000
+        self.send(1)
+        self.assertFalse(self.state(1)["economy"]["movement_flags"])
+        self.time += 15000
+        self.send(1, 40.7205)
+        flags = self.state(1)["economy"]["movement_flags"]
+        self.assertTrue(flags[-1]["frozen"])
+        self.assertEqual(self.state(0)["economy"]["movement_flags"], flags)
+        self.assertFalse(self.state(2)["economy"]["movement_flags"])
+        self.time += 15000
+        self.send(1)
+        self.assertEqual(self.state(1)["economy"]["movement_flags"], flags)
+
+    def test_hand_limit_and_lucky_slot(self):
+        self.setup_room(starting_tokens=50)
+        self.start()
+        self.live()
+        team = main.ROOMS[self.code]["teams"][1]
+        team["inventory"].update({"Radar Pulse": 3, "Inflation I": 1, "Lucky Spin": 1,
+                                  "Curse Shield": 2, "Quick Escape": 1})
+        for method in ("spin", "draw"):
+            self.assertEqual(self.post(1, "/cards/draw", dict(method=method)).status_code, 409)
+        self.assertEqual(team["tokens"], 50)
+        with patch("cards.spin_pick", return_value=cards.DECK["Golden Ticket"]):
+            eco = self.play_card(1, "Lucky Spin")["economy"]
+        self.assertEqual(eco["hand_size"], 4)
+        result = self.post(1, "/cards/pick", dict(offer=eco["offer"]["id"], slot=0))
+        self.assertEqual(result.json()["economy"]["hand_size"], 5)
+
+    def test_draw_same_kind_and_weighted_wheel(self):
+        self.setup_room(starting_tokens=50)
+        self.start()
+        self.live()
+        def bonus(pool):
+            return next(c for c in pool if c["kind"] == "bonus")
+        with patch("cards.weighted_pick", side_effect=bonus):
+            offer = self.post(1, "/cards/draw", dict(method="draw")).json()["economy"]["offer"]
+        self.assertEqual([c["kind"] for c in offer["cards"]], ["bonus", "bonus"])
+        self.assertNotEqual(*[c["name"] for c in offer["cards"]])
+        layout = list(cards.wheel_layout(cards.pool(main.ROOMS[self.code], 1, True)))
+        self.assertAlmostEqual(sum(arc for c, arc in layout), 360)
+        for tier, weight in (("common", 55), ("rare", 25), ("epic", 15), ("legendary", 5)):
+            self.assertAlmostEqual(sum(arc for c, arc in layout if c["kind"] == "curse"
+                                       and c["rarity"] == tier), 1.8 * weight)
+
+    def test_bus_bundles(self):
+        self.setup_room(ticket_rates={"bus": 1}, starting_tokens=100)
+        self.start()
+        self.live()
+        options = self.state(1)["economy"]["bus_options"]
+        self.assertEqual([(o["minutes"], o["price"]) for o in options], [(10, 10), (20, 18), (30, 26)])
+        body = dict(mode="bus", action="buy", minutes=15)
+        self.assertEqual(self.post(1, "/shop/ticket", body).status_code, 400)
+        self.cast("Inflation I")
+        body.update(minutes=20, quoted_price=23)
+        self.assertEqual(self.post(1, "/shop/ticket", body).json()["economy"]["tokens"], 77)
+        result = self.post(1, "/shop/ticket", dict(mode="bus", action="activate", minutes=20))
+        self.assertEqual(result.json()["economy"]["tickets"]["bus"]["until"], self.time + 1200000)
 
     def test_frozen_safe_start(self):
         self.setup_room()

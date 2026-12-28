@@ -1,6 +1,6 @@
 "Card name","Type","Effect or task","Tag role","Hide & Seek role","Rarity"
 "Ghost Mode","Bonus","Hide your marker from seekers for 5 minutes. GPS stays on.","Runner","Unavailable","Common"
-"Golden Ticket","Bonus","You can use unlimited transport types for an hour.","Any","Any","Epic"
+"Golden Ticket","Bonus","All transport is covered automatically for one hour.","Any","Any","Epic"
 "Lucky Spin","Bonus","Spin the wheel twice and choose one of the two outcomes.","Any","Any","Epic"
 "Curse Shield","Bonus","Automatically block the next curse sent to your team.","Any","Any","Rare"
 "Radar Pulse","Bonus","Reveals nearby teams for a minute in a nearby 300m radius. Green = Same Role as you, Red = Opposing role.","Any","Any","Common"
@@ -16,7 +16,7 @@ Inflation II,Curse,Pay double the tokens for your next transport ticket.,Any,Any
 Say Cheese,Curse,"Within 3 minutes, share a photo of your surroundings with seekers. Keep people and private details out of the frame.",Runner,Hider,Common
 Frozen I,Curse,"Stay in one safe public place for 5 minutes. If you're travelling, start the timer once you can stop safely.",Any,Any,Rare
 Frozen II,Curse,"Stay in one safe public place for 10 minutes. If you're travelling, start the timer once you can stop safely.",Any,Any,Epic
-Trojan Horse,Curse,"Unbeknownst to the player, receiving any new bonus will trigger a valid curse.",Any,Any,Legendary
+Trojan Horse,Curse,"Unbeknownst to the player, the next bonus received triggers one valid curse.",Any,Any,Legendary
 Bankruptcy,Curse,Lose 30% of your current token balance.,Any,Any,Rare
 Bankruptcy II,Curse,Lose 50% of your current token balance.,Any,Any,Epic
 Hostile Takeover,Curse,"Lose 80% of your current token balance. The person who cursed you gets 50% of the balance. If the curse is not given by a player, the amount is lost.",Any,Any,Legendary

@@ -234,7 +234,12 @@ public class MainActivity extends Activity {
   }
 
   private Button btn(LinearLayout l, String s, boolean primary, Runnable action) {
-    Button b = new Button(this);
+    Button b = new Button(this) {
+      @Override public void setEnabled(boolean enabled) {
+        super.setEnabled(enabled);
+        setAlpha(enabled ? 1f : .38f);
+      }
+    };
     b.setText(s);
     b.setAllCaps(false);
     b.setTextSize(16);
@@ -758,7 +763,7 @@ public class MainActivity extends Activity {
           }
         });
         String hint = i == 0 ? "Spins need an eligible Epic or Legendary prize."
-            : i == 1 ? "A draw pairs a bonus and a curse when possible."
+            : i == 1 ? "Draw two random cards and keep one."
             : "Tasks require Herculean Task. Turn all off to exclude it.";
         add(list, text(hint, 14, MUTED, false), 6);
         java.util.ArrayList<CheckBox> boxes = new java.util.ArrayList<>();
@@ -1611,7 +1616,7 @@ public class MainActivity extends Activity {
         JSONObject timers = economy.optJSONObject("timers");
         long left = Math.max(ticket == null ? 0 : ticket.optLong("until"),
             timers == null ? 0 : timers.optLong("Golden Ticket")) - serverNow;
-        ride = left > 0 ? " | " + mode + " " + time((left + 999) / 1000) : " | Ticket expired";
+        ride = left > 0 ? " | " + (mode.equals("golden ticket") ? "Golden Ticket" : mode) + " " + time((left + 999) / 1000) : " | Ticket expired";
       }
     }
     connection.setText(
@@ -1829,7 +1834,7 @@ public class MainActivity extends Activity {
 
   private String travelLabel(JSONObject travel, boolean connected) {
     String mode = travel.optString("mode", "walk");
-    String vehicle = mode.equals("walk") ? "On foot"
+    String vehicle = mode.equals("walk") ? "On foot" : mode.equals("golden ticket") ? "Golden Ticket"
         : mode.substring(0, 1).toUpperCase(Locale.ROOT) + mode.substring(1);
     if (!connected) return "Reconnecting / last selection: " + vehicle;
     switch (travel.optString("state")) {
@@ -2107,11 +2112,11 @@ public class MainActivity extends Activity {
     add(aux, text("Team transport  /  " + current.toUpperCase(Locale.ROOT), 19, TEAL, true), 16);
     JSONObject rates = eco.optJSONObject("ticket_rates");
     String instructions = rates == null
-        ? "Activate before boarding. Each ticket covers one mode for " + eco.optInt("ticket_minutes") + " minutes."
+        ? "Activate before boarding. Check the duration on each ticket."
         : rates.length() == 0 ? "Standard transport is disabled for this game."
         : "Choose the minutes to buy. Activate before boarding. Switching modes does not pause a timer.";
     add(aux, text(instructions, 14, MUTED, false), 6);
-    if (!current.equals("walk") && active)
+    if (!current.equals("walk") && !current.equals("golden ticket") && active)
       btn(aux, "Switch to walking", false, () -> ticketAction("walk", "select", "Walk"));
     JSONObject timers = eco.optJSONObject("timers");
     JSONObject locks = eco.optJSONObject("restrictions");
@@ -2120,9 +2125,6 @@ public class MainActivity extends Activity {
     if (task) add(aux, text("Transport locked until all tasks are complete.", 14, AMBER, true), 8);
     if (golden && active) {
       add(aux, text("Golden Ticket until " + clock(timers.optLong("Golden Ticket")), 16, TEAL, true), 8);
-      for (String mode : new String[] {"bus", "metro", "tram", "train", "car", "ferry"})
-        if (!mode.equals(current))
-          btn(aux, "Travel by " + mode, false, () -> ticketAction(mode, "select", "Use Golden Ticket"));
     }
     for (String mode : MODES) {
       if (rates != null && !rates.has(mode)) continue;
@@ -2135,26 +2137,38 @@ public class MainActivity extends Activity {
       boolean free = rates == null ? price == 0 : rates.optDouble(mode) == 0;
       boolean canBuy = active && !task && (locks == null ||
           (!locks.optBoolean("tickets") && (free || !locks.optBoolean("wallet"))));
-      String cost = rates == null ? price + " tokens" : rates.optString(mode) + " tokens/min";
+      String cost = rates == null ? price + (mode.equals("bus") ? " tokens / 30 min" : " tokens") : rates.optString(mode) + " tokens/min";
       add(card, text(mode.toUpperCase(Locale.ROOT) + "  /  " + cost, 17, WHITE, true), 0);
       add(card, text(ticket.optInt("quantity") + " unused"
           + (running ? "  /  expires " + clock(until) : ""), 14, MUTED, false), 4);
-      if (rates != null) {
+      boolean bus = mode.equals("bus") && eco.has("bus_options");
+      if (bus) {
+        JSONArray options = array(eco, "bus_options");
+        for (int i = 0; i < options.length(); i++) {
+          JSONObject option = options.optJSONObject(i);
+          int minutes = option.optInt("minutes"), fare = option.optInt("price");
+          int discount = option.optInt("discount");
+          String label = minutes + " min / " + fare + " tokens"
+              + (discount > 0 ? " / " + discount + "% off" : "");
+          btn(card, label, false, () -> ticketAction(mode, "buy", "Buy " + label, fare, minutes))
+              .setEnabled(canBuy && eco.optInt("tokens") >= fare);
+        }
+      } else if (rates != null) {
         int percent = eco.optInt("ticket_percent", 100);
         if (percent > 100)
           add(card, text("Inflation: +" + (percent - 100) + "% on your next ticket", 14, AMBER, true), 6);
         btn(card, "Choose minutes", false, () -> buyMinutes(mode, rates.optDouble(mode),
-            percent, eco.optInt("tokens"))).setEnabled(canBuy);
+            percent, eco.optInt("tokens"))).setEnabled(canBuy && eco.optInt("tokens") >= Math.ceil(rates.optDouble(mode) * percent / 100));
       } else {
         btn(card, "Buy ticket", false, () -> ticketAction(mode, "buy", "Buy for " + price + " tokens", price))
             .setEnabled(canBuy && eco.optInt("tokens") >= price);
       }
-      if (active && !task && !golden && running && !mode.equals(current))
-        btn(card, "Resume " + mode, true, () -> ticketAction(mode, "select", "Resume"));
+      if (running && !mode.equals(current))
+        btn(card, "Resume " + mode, true, () -> ticketAction(mode, "select", "Resume")).setEnabled(active && !task && !golden);
       boolean canActivate = active && !task && !golden && !running;
-      if (rates == null && canActivate && ticket.optInt("quantity") > 0) {
-        btn(card, "Activate " + mode, true, () -> ticketAction(mode, "activate", "Start timer"));
-      } else if (rates != null) {
+      if (rates == null && !bus && ticket.optInt("quantity") > 0) {
+        btn(card, "Activate " + mode, true, () -> ticketAction(mode, "activate", "Start timer")).setEnabled(canActivate);
+      } else if (rates != null || bus) {
         JSONObject durations = ticket.optJSONObject("durations");
         java.util.TreeSet<Integer> sorted = new java.util.TreeSet<>();
         for (java.util.Iterator<String> it = durations.keys(); it.hasNext();)
@@ -2255,6 +2269,8 @@ public class MainActivity extends Activity {
     boolean canPlay = active && !locks.optBoolean("power");
     renderCurses(s, eco, active);
     add(aux, text("Spin or draw", 20, WHITE, true), 16);
+    int held = eco.optInt("hand_size"), limit = eco.optInt("hand_limit", 5);
+    add(aux, text("Playable cards  " + held + " / " + limit, 15, held >= limit ? AMBER : TEAL, true), 6);
     if (offer == null) {
       for (String method : new String[] {"spin", "draw"}) {
         int cost = prices.optInt(method);
@@ -2277,21 +2293,9 @@ public class MainActivity extends Activity {
               100 - Math.round(100f * eco.optInt("spin_curses") / eco.optInt("spin_count")));
           add(aux, text(chance + "% bonus  /  " + (100 - chance) + "% curse", 14, TEAL, true), 4);
         }
-        btn(aux, title, true, () -> new AlertDialog.Builder(this).setTitle(title)
-            .setMessage(rule).setNegativeButton("Cancel", null)
-            .setPositiveButton("Confirm", (d, w) -> cardAction("draw", "method", method, null, 0))
-            .show()).setEnabled(active && available && !locks.optBoolean("wallet") && eco.optInt("tokens") >= cost);
-      }
-    } else {
-      boolean lucky = offer.optString("method").equals("lucky");
-      add(aux, text(lucky ? "Lucky Spin / choose one outcome. Curses apply to you immediately."
-          : "Choose one card for your team inventory.", 15, AMBER, true), 6);
-      JSONArray options = array(offer, "cards");
-      for (int i = 0; i < options.length(); i++) {
-        final int slot = i;
-        LinearLayout p = cardPanel(options.optJSONObject(i));
-        btn(p, lucky ? "Take outcome" : "Keep card", true,
-            () -> cardAction("pick", "offer", offer.optString("id"), "slot", slot)).setEnabled(active);
+        btn(aux, title, true, () -> confirmCard(title, rule,
+            () -> cardAction("draw", "method", method, null, 0)))
+            .setEnabled(active && held < limit && available && !locks.optBoolean("wallet") && eco.optInt("tokens") >= cost);
       }
     }
     JSONObject timers = eco.optJSONObject("timers");
@@ -2308,8 +2312,12 @@ public class MainActivity extends Activity {
       LinearLayout p = cardPanel(card);
       JSONArray targets = array(card, "targets");
       String name = card.optString("name");
-      if (name.equals("Cleanse")) {
-        btn(p, "Remove a curse", true, () -> chooseCleanse(s, eco)).setEnabled(canPlay);
+      boolean ready = canPlay && card.optBoolean("ready", true);
+      if (name.equals("Lucky Spin")) {
+        btn(p, "Lucky Spin", true, () -> confirmCard(name, card.optString("description"),
+            () -> cardAction("use", "name", name, "target", s.optInt("team")))).setEnabled(ready && targets.length() > 0);
+      } else if (name.equals("Cleanse")) {
+        btn(p, "Remove a curse", true, () -> chooseCleanse(s, eco)).setEnabled(ready);
       } else if (card.optBoolean("automatic")) {
         add(p, text("Triggers automatically", 14, TEAL, true), 5);
       } else if (targets.length() == 0) {
@@ -2322,7 +2330,7 @@ public class MainActivity extends Activity {
             () -> new AlertDialog.Builder(this).setTitle(name + " / choose team")
                 .setItems(names, (d, w) -> cardAction("use", "name", name, "target", targets.optInt(w)))
                 .setNegativeButton("Cancel", null).show())
-            .setEnabled(canPlay && !(name.equals("Golden Ticket") && locks.optBoolean("task")));
+            .setEnabled(ready);
       }
     }
     JSONArray history = array(eco, "messages");
@@ -2409,23 +2417,19 @@ public class MainActivity extends Activity {
   private void revealDraw(JSONObject offer) {
     JSONArray cards = array(offer, "cards");
     if (cards.length() != 2) return;
-    ScrollView viewport = new ScrollView(this);
-    LinearLayout deck = new LinearLayout(this);
-    deck.setOrientation(LinearLayout.VERTICAL);
-    deck.setBackgroundColor(BG);
-    deck.setPadding(dp(14), dp(6), dp(14), dp(16));
-    viewport.addView(deck);
-    AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Draw two / keep one")
-        .setView(viewport).setNegativeButton("Choose later", null).create();
-    popup = dialog;
+    boolean lucky = offer.optString("method").equals("lucky");
+    CardDialog dialog = new CardDialog(lucky ? "Lucky Spin" : "Draw two / keep one", TEAL);
+    pendingDialog = dialog;
+    pendingId = offer.optString("id");
+    LinearLayout deck = dialog.deck;
+    if (lucky) add(deck, text("Chosen curses apply to your team immediately.", 15, AMBER, true), 6);
     for (int i = 0; i < 2; i++) {
       final int slot = i;
       FrameLayout holder = new FrameLayout(this);
       add(deck, holder, 10);
       LinearLayout face = cardFace(cards.optJSONObject(i));
       holder.addView(face);
-      Button keep = btn(face, "Keep this card", true, () -> {
-        dialog.dismiss();
+      Button keep = btn(face, lucky ? "Take outcome" : "Keep this card", true, () -> {
         cardAction("pick", "offer", offer.optString("id"), "slot", slot);
       });
       if (!android.animation.ValueAnimator.areAnimatorsEnabled()) continue;
@@ -2889,27 +2893,97 @@ public class MainActivity extends Activity {
         });
   }
 
-  private AlertDialog popup;
+  private Dialog popup, pendingDialog;
+  private String pendingId;
   private long nextPopup;
 
+  private final class CardDialog extends Dialog {
+    final LinearLayout deck = new LinearLayout(MainActivity.this);
+
+    CardDialog(String title, int accent) {
+      super(MainActivity.this);
+      requestWindowFeature(Window.FEATURE_NO_TITLE);
+      setCancelable(false);
+      setCanceledOnTouchOutside(false);
+      getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
+      ScrollView viewport = new ScrollView(MainActivity.this);
+      viewport.setBackground(bg(BG, 22, accent));
+      deck.setOrientation(LinearLayout.VERTICAL);
+      deck.setPadding(dp(18), dp(18), dp(18), dp(18));
+      viewport.addView(deck);
+      add(deck, text(title, 22, accent, true), 0);
+      setContentView(viewport);
+    }
+
+    @Override public void show() {
+      super.show();
+      getWindow().setLayout(Math.min(getResources().getDisplayMetrics().widthPixels - dp(24), dp(440)),
+          WindowManager.LayoutParams.WRAP_CONTENT);
+      popup = this;
+    }
+  }
+
+  private void confirmCard(String title, String detail, Runnable action) {
+    CardDialog d = new CardDialog(title, TEAL);
+    add(d.deck, text(detail, 16, WHITE, false), 12);
+    btn(d.deck, "Confirm", true, () -> {
+      d.dismiss();
+      action.run();
+    });
+    btn(d.deck, "Cancel", false, d::dismiss);
+    d.show();
+  }
+
+  private String cardKey(JSONObject m) {
+    return "ack-" + session.code() + "-" + m.optString("id");
+  }
+
+  private void cardNotice(JSONObject s, JSONObject m, JSONObject wheel) {
+    boolean curse = m.optBoolean("acknowledge") && m.optInt("target") == s.optInt("team");
+    CardDialog d = new CardDialog(wheel != null ? "Team spin" : curse ? "Your team was cursed"
+        : m.optString("action"), curse ? AMBER : TEAL);
+    if (wheel != null) add(d.deck, new CardWheel(this, wheel), 10);
+    LinearLayout result = new LinearLayout(this);
+    result.setOrientation(LinearLayout.VERTICAL);
+    add(d.deck, result, 10);
+    add(result, text(m.optString("name"), 20, WHITE, true), 0);
+    add(result, text((curse || wheel != null ? m.optString("action") + " / " : "")
+        + teamName(s, m.optInt("target")) + "\n" + m.optString("description"), 16, WHITE, false), 8);
+    String key = cardKey(m);
+    btn(result, curse ? "I understand" : "Continue", true, () -> {
+      session.p.edit().putBoolean(key, true).apply();
+      d.dismiss();
+      notifyPlayers(session.state());
+    });
+    if (wheel != null) {
+      result.setVisibility(View.INVISIBLE);
+      ui.postDelayed(() -> result.setVisibility(View.VISIBLE), 2000);
+    }
+    d.show();
+  }
+
   private void notifyPlayers(JSONObject s) {
-    if (!resumed
-        || busy
-        || System.currentTimeMillis() < nextPopup
-        || popup != null && popup.isShowing()) return;
     JSONObject eco = s.optJSONObject("economy");
+    JSONObject offer = eco == null ? null : eco.optJSONObject("offer");
+    String phase = s.optString("phase"), role = s.optString("role");
+    if (!(phase.equals("head_start") || phase.equals("playing"))
+        || role.equals("eliminated") || role.equals("survived")) offer = null;
+    if (pendingDialog != null && (offer == null || !pendingId.equals(offer.optString("id")))) {
+      pendingDialog.dismiss();
+      pendingDialog = null;
+    }
+    if (!resumed || busy || popup != null && popup.isShowing()) return;
+    if (offer != null) {
+      revealDraw(offer);
+      return;
+    }
     if (eco != null) {
       JSONArray history = array(eco, "messages");
-      String cardKey = "card-" + session.code();
-      if (history.length() > 0) {
-        JSONObject last = history.optJSONObject(history.length() - 1);
-        String id = last.optString("id");
-        if (!id.equals(session.p.getString(cardKey, ""))) {
-          session.p.edit().putString(cardKey, id).apply();
-          popup = new AlertDialog.Builder(this)
-              .setTitle(last.optString("action") + " / " + last.optString("name"))
-              .setMessage(teamName(s, last.optInt("target")) + "\n" + last.optString("description"))
-              .setPositiveButton("OK", null).show();
+      for (int i = 0; i < history.length(); i++) {
+        JSONObject m = history.optJSONObject(i);
+        if (m.optBoolean("acknowledge") && m.optInt("target") == s.optInt("team")
+            && !session.p.getBoolean(cardKey(m), false)) {
+          cardNotice(s, m, null);
           return;
         }
       }
@@ -2918,14 +2992,23 @@ public class MainActivity extends Activity {
       if (flags.length() > 0) {
         JSONObject last = flags.optJSONObject(flags.length() - 1);
         if (last.optLong("time") > session.p.getLong(flagKey, 0)) {
-          popup = new AlertDialog.Builder(this).setTitle("Movement review")
-              .setMessage(last.optString("text") + " See Scores for all flags. No penalty applied.")
-              .setPositiveButton("OK", null).show();
-          session.p.edit().putLong(flagKey, last.optLong("time")).apply();
+          CardDialog d = new CardDialog(last.optBoolean("frozen") ? "Frozen warning" : "Movement review", AMBER);
+          add(d.deck, text(last.optString("text") + " No penalty applied.", 16, WHITE, false), 12);
+          btn(d.deck, "I understand", true, () -> {
+            session.p.edit().putLong(flagKey, last.optLong("time")).apply();
+            d.dismiss();
+          });
+          d.show();
           return;
         }
       }
+      JSONObject last = history.optJSONObject(history.length() - 1);
+      if (last != null && !session.p.getBoolean(cardKey(last), false)) {
+        cardNotice(s, last, null);
+        return;
+      }
     }
+    if (System.currentTimeMillis() < nextPopup) return;
     JSONArray alerts = array(s, "alerts");
     String key = "alerts" + session.code();
     int seen = session.p.getInt(key, 0);
@@ -3264,30 +3347,7 @@ public class MainActivity extends Activity {
           JSONObject wheel = r.optJSONObject("wheel");
           r.remove("wheel");
           session.save(token, r);
-          if (wheel != null && resumed) {
-            JSONObject outcome = wheel.optJSONObject("outcome");
-            session.p.edit().putString("card-" + code, outcome.optString("id")).apply();
-            popup = new AlertDialog.Builder(this).setTitle("Team spin")
-                .setView(new CardWheel(this, wheel))
-                .setPositiveButton("Close", null).show();
-            AlertDialog dialog = popup;
-            ui.postDelayed(() -> {
-              if (dialog.isShowing()) {
-                dialog.setTitle(outcome.optString("action") + " / " + outcome.optString("name"));
-                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setText("Details");
-                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-                  dialog.dismiss();
-                  popup = new AlertDialog.Builder(this).setTitle(outcome.optString("name"))
-                      .setMessage(outcome.optString("description"))
-                      .setPositiveButton("OK", null).show();
-                });
-              }
-            }, 2000);
-          }
-          if (resumed && endpoint.equals("cards/draw") && "draw".equals(data.optString("method"))) {
-            JSONObject offer = r.optJSONObject("economy").optJSONObject("offer");
-            if (offer != null) revealDraw(offer);
-          }
+          if (wheel != null && resumed) cardNotice(r, wheel.optJSONObject("outcome"), wheel);
           showGame();
         });
   }

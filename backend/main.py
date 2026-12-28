@@ -814,13 +814,16 @@ def advance(r, current):
 
 TICKET_MS = 30 * 60_000
 # Review thresholds in km/h, not vehicle classifications.
-SPEED_LIMITS = {"walk": 25, "tram": 95, "bus": 125, "metro": 150, "train": 400, "car": 160, "ferry": 100}
+SPEED_LIMITS = {"golden ticket": 400, "walk": 25, "tram": 95, "bus": 125, "metro": 150, "train": 400, "car": 160, "ferry": 100}
 
 
 def transport(t, current):
+    if cards.on_task(t):
+        return "walk"
+    if current < t["timers"].get("Golden Ticket", 0):
+        return "golden ticket"
     mode = t["transport"]
-    if mode != "walk" and (current < t["timers"].get("Golden Ticket", 0)
-                           or current < t["tickets"].get(mode, {}).get("until", 0)):
+    if current < t["tickets"].get(mode, {}).get("until", 0):
         return mode
     return "walk"
 
@@ -870,6 +873,18 @@ def check_motion(r, me, member, current):
         sample["state"] = "stationary"
     else:
         sample["state"] = "checking"
+    if sample["state"] == "moving" and metres > old["accuracy"] + fix["accuracy"]:
+        for frozen in t["curses"]:
+            started = frozen.get("started")
+            if (frozen["name"] not in cards.FROZEN or not started
+                    or not started <= old["captured_at"] < current < frozen["until"]
+                    or current - frozen.get("warned", -60000) < 60000):
+                continue
+            frozen["warned"] = current
+            text = f"{t['name']}: movement detected during {frozen['name']}. Stay in one safe place."
+            r["movement_flags"].append(dict(team=me, time=current, text=text, mode=mode, frozen=True))
+            r["movement_flags"] = r["movement_flags"][-100:]
+            break
     if speed <= SPEED_LIMITS[mode] or speed > 550:
         speeds.clear()
         return
@@ -881,7 +896,7 @@ def check_motion(r, me, member, current):
     if current - t["flag_times"].get(mode, -300000) < 300000:
         return
     t["flag_times"][mode] = current
-    label = "walking / no ticket selected" if mode == "walk" else mode + " ticket"
+    label = "walking / no ticket selected" if mode == "walk" else ("Golden Ticket" if mode == "golden ticket" else mode + " ticket")
     text = (f"{t['name']} ({label}): sustained movement of at least "
             f"{minimum} km/h over 45+ seconds. Check transport selection.")
     r["movement_flags"].append(dict(team=me, time=current, text=text,
@@ -901,6 +916,9 @@ def economy_view(r, me, current, host):
         "ticket_rates": ({mode: cents / 100 for mode, cents in r["rate_hundredths"].items()}
                          if r["rate_hundredths"] is not None else None),
         "ticket_percent": cards.ticket_percent(own),
+        "bus_options": [dict(minutes=m, discount=d, price=cards.prices(r, own, m)["bus"])
+                        for m, d in cards.BUS_DISCOUNTS.items()
+                        if r["rate_hundredths"] is None or "bus" in r["rate_hundredths"]],
         "ticket_minutes": TICKET_MS // 60000,
         "tickets": own["tickets"],
         "transport": transport(own, current),
@@ -1671,9 +1689,13 @@ def ticket(code: str, data: TicketAction, authorization: AUTH = None):
                 fail(409, "This standard transport mode is disabled.")
             if data.minutes is None:
                 fail(400, "Select a ticket duration in minutes.")
-        elif data.minutes is not None:
+        elif data.minutes is not None and (mode != "bus" or data.action == "select"):
             fail(400, "Duration does not apply to this action.")
         minutes = data.minutes or TICKET_MS // 60000
+        if mode == "bus" and minutes not in cards.BUS_DISCOUNTS:
+            fail(400, "Bus tickets are available for 10, 20 or 30 minutes.")
+        if data.action == "activate" and transport(t, current) == "golden ticket":
+            fail(409, "Golden Ticket already covers this journey.")
         if data.action == "buy":
             price = cards.prices(r, t, minutes)[mode]
             if locks["tickets"] or (price and locks["wallet"]):

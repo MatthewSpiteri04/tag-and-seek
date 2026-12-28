@@ -5,6 +5,9 @@ from pathlib import Path
 
 from fastapi import HTTPException
 
+HAND_LIMIT = 5
+RARITY_WEIGHTS = {"common": 55, "uncommon": 35, "rare": 25, "epic": 15, "legendary": 5}
+BUS_DISCOUNTS = {10: 0, 20: 10, 30: 15}
 ACTIVE = {"runner", "hider", "seeker"}
 TIMERS = {"Ghost Mode": 5, "Golden Ticket": 60, "Radar Pulse": 1,
           "Inside Information": 5, "Sixth Sense": 10}
@@ -111,9 +114,14 @@ def consume(t, name):
         del t["inventory"][name]
 
 
-def record(room, me, target, card, current, action):
+def hand_size(t):
+    return sum(count for name, count in t["inventory"].items() if name not in AUTOMATIC)
+
+
+def record(room, me, target, card, current, action, *, acknowledge=False):
     msg = dict(card, target=target, at=current, action=action, id=secrets.token_hex(8))
     msg["from"] = me
+    msg["acknowledge"] = acknowledge
     room["effects"].append(msg)
     room["effects"] = room["effects"][-1000:]
 
@@ -144,10 +152,17 @@ def ticket_percent(t):
 def prices(room, t, minutes=30):
     percent = ticket_percent(t)
     rates = room["rate_hundredths"]
+    # A legacy flat fare represents 30 minutes. Round only the final total.
     if rates is None:
-        return {k: (v * percent + 99) // 100 for k, v in room["ticket_prices"].items()}
-    # Round up once, after multiplying the entire duration and any Inflation curse.
-    return {k: (v * minutes * percent + 9999) // 10000 for k, v in rates.items()}
+        result = {k: (v * percent + 99) // 100 for k, v in room["ticket_prices"].items()}
+        bus_rate, scale = room["ticket_prices"]["bus"], 30
+    else:
+        result = {k: (v * minutes * percent + 9999) // 10000 for k, v in rates.items()}
+        bus_rate, scale = rates.get("bus"), 100
+    if bus_rate is not None and minutes in BUS_DISCOUNTS:
+        fare = bus_rate * minutes * percent * (100 - BUS_DISCOUNTS[minutes])
+        result["bus"] = (fare + scale * 10000 - 1) // (scale * 10000)
+    return result
 
 
 def expire(room, current):
@@ -168,6 +183,7 @@ def resolve_active(room, me, uid, action, current):
     if action == "start":
         require(c["name"] in FROZEN and not c["until"], "Timer cannot be started.")
         c["until"] = current + FROZEN[c["name"]] * 60000
+        c["started"] = current
         return
     require(c["kind"] == "task curse", "Only tasks can be marked complete.")
     t["curses"].remove(c)
@@ -208,7 +224,7 @@ def curse(room, me, target, card, current):
     if name == "Trojan Horse" and me == target:
         card = hidden_result(card)
         action = "Spin"
-    record(room, me, target, card, current, action)
+    record(room, me, target, card, current, action, acknowledge=name != "Trojan Horse")
 
 
 def hidden_result(card):
@@ -224,6 +240,7 @@ def trigger_trojan(room, me, current):
         choices = [c for c in DECK.values() if c["kind"] == "curse"
                    and c["name"] != "Trojan Horse" and valid_recipient(room, me, c)]
         if choices:
+            t["curses"].remove(trap)
             curse(room, me, me, secrets.choice(choices), current)
 
 
@@ -233,6 +250,7 @@ def award(room, me, card, spin, current):
         curse(room, me, me, card, current)
     else:
         name = card["name"]
+        require(name in AUTOMATIC or hand_size(t) < HAND_LIMIT, "Your team already holds five playable cards.")
         t["inventory"][name] = t["inventory"].get(name, 0) + 1
         record(room, me, me, card, current, "Won" if spin else "Kept")
         if card["kind"] == "bonus":
@@ -245,40 +263,65 @@ def spin_groups(choices):
     return [group for group in (bonuses, curses) if group]
 
 
+def rarity_groups(choices):
+    groups = {}
+    for card in choices:
+        groups.setdefault(card["rarity"], []).append(card)
+    return groups
+
+
+def weighted_pick(choices):
+    # Pick a rarity first. Adding another card to a tier does not increase its odds.
+    groups = rarity_groups(choices)
+    weights = [RARITY_WEIGHTS[k] for k in groups]
+    rarity = secrets.SystemRandom().choices(list(groups), weights=weights, k=1)[0]
+    return secrets.choice(groups[rarity])
+
+
+def wheel_layout(choices):
+    categories = spin_groups(choices)
+    for category in categories:
+        tiers = rarity_groups(category)
+        total = sum(RARITY_WEIGHTS[k] for k in tiers)
+        for rarity, tier in tiers.items():
+            arc = 360 * RARITY_WEIGHTS[rarity] / (len(categories) * total * len(tier))
+            for card in tier:
+                yield card, arc
+
+
 def spin_pick(choices):
     # Choose the category first so adding more curses cannot dilute bonus odds.
     groups = spin_groups(choices)
-    return secrets.choice(groups[secrets.randbelow(len(groups))])
+    return weighted_pick(groups[secrets.randbelow(len(groups))])
 
 
 def offer(room, me, method, current):
     t = room["teams"][me]
     require(not t["offer"], "Choose your outstanding card first.")
+    # Lucky Spin spends its own slot before the chosen card is awarded.
+    require(method == "lucky" or hand_size(t) < HAND_LIMIT, "Play a card first. Inventory limit: 5.")
     price = 0 if method == "lucky" else room["prices"][method]
     require(not price or not effect(t, "Locked Wallet"), "Locked Wallet prevents spending.")
     require(t["tokens"] >= price, "Not enough tokens.")
     choices = pool(room, me, method != "draw")
     require(len(choices) >= (2 if method == "draw" else 1), "Too few eligible cards.")
-    first = secrets.choice(choices) if method == "draw" else spin_pick(choices)
+    first = weighted_pick(choices) if method == "draw" else spin_pick(choices)
     t["tokens"] -= price
     if method == "spin":
         award(room, me, first, True, current)
     else:
         if method == "draw":
             choices.remove(first)
-            # Give a real choice between helping your team and targeting another.
-            choices = [c for c in choices if c["kind"] != first["kind"]] or choices
-        second = secrets.choice(choices) if method == "draw" else spin_pick(choices)
+        second = weighted_pick(choices) if method == "draw" else spin_pick(choices)
         t["offer"] = dict(id=secrets.token_hex(12), method=method, cards=[first, second])
     if method == "spin":
         outcome = room["effects"][-1]
         if first["kind"] == "bonus":
             outcome = next(m for m in reversed(room["effects"]) if m["action"] == "Won")
-        groups = spin_groups(choices)
-        slices = [dict(name=hidden_result(c)["name"], kind=c["kind"],
-                       degrees=360 / len(groups) / len(group))
-                  for group in groups for c in group]
-        ordered = [c for group in groups for c in group]
+        layout = list(wheel_layout(choices))
+        slices = [dict(name=hidden_result(c)["name"], kind=c["kind"], degrees=arc)
+                  for c, arc in layout]
+        ordered = [c for c, arc in layout]
         return dict(slices=slices, index=ordered.index(first), outcome=hidden_result(outcome))
 
 
@@ -341,6 +384,7 @@ def summary(room, me, current):
     draws = pool(room, me, False) if t["role"] in ACTIVE else []
     groups = spin_groups(spins)
     return dict(
+        hand_size=hand_size(t), hand_limit=HAND_LIMIT,
         draw_count=len(draws),
         draw_bonuses=sum(c["kind"] == "bonus" for c in draws),
         spin_bonus_percent=100 // len(groups) if groups and groups[0][0]["kind"] == "bonus" else 0,
@@ -352,6 +396,12 @@ def summary(room, me, current):
                 if me in v["seekers"] and t["role"] == "seeker"],
         timers={k: v for k, v in t["timers"].items() if v > current},
         inventory=[dict(DECK[name], quantity=q, automatic=name in AUTOMATIC,
+                        ready=(not effect(t, "Power Outage")
+                               and t["timers"].get(name, 0) <= current
+                               and (name != "Cleanse" or bool(t["curses"]))
+                               and (name != "Borrowed Time" or t["outside_since"] is not None)
+                               and (name != "Golden Ticket" or not on_task(t))
+                               and (name != "Lucky Spin" or not pending)),
                         targets=targets(room, me, DECK[name]))
                    for name, q in t["inventory"].items()],
         messages=[m for m in room["effects"] if me in (m["from"], m["target"])

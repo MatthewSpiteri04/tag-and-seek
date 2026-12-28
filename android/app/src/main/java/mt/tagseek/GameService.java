@@ -173,13 +173,14 @@ public class GameService extends Service implements LocationListener {
               PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
       JSONObject economy = result.optJSONObject("economy");
       org.json.JSONArray flags = economy == null ? null : economy.optJSONArray("movement_flags");
-      if (result.optBoolean("host") && flags != null && flags.length() > 0) {
+      if (flags != null && flags.length() > 0) {
         JSONObject flag = flags.getJSONObject(flags.length() - 1);
         String key = "movement-notification-" + code;
-        if (flag.optLong("time") > session.p.getLong(key, 0)) {
+        if ((result.optBoolean("host") || flag.optBoolean("frozen"))
+            && flag.optLong("time") > session.p.getLong(key, 0)) {
           notifications.notify(24, new Notification.Builder(this, ALERTS)
               .setSmallIcon(android.R.drawable.ic_dialog_info)
-              .setContentTitle("Movement review")
+              .setContentTitle(flag.optBoolean("frozen") ? "Frozen warning" : "Movement review")
               .setContentText(flag.optString("text"))
               .setStyle(new Notification.BigTextStyle().bigText(flag.optString("text")))
               .setVisibility(Notification.VISIBILITY_PRIVATE)
