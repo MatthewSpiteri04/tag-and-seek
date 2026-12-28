@@ -13,16 +13,21 @@ import org.json.JSONObject;
 final class CardWheel extends View {
   private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
   private final JSONArray slices;
-  private final float sweep;
+  private final float[] sweeps;
   private final float finish;
   private final String result;
 
   CardWheel(Context context, JSONObject spin) {
     super(context);
     slices = spin.optJSONArray("slices");
-    sweep = 360f / slices.length();
+    sweeps = new float[slices.length()];
     int index = spin.optInt("index");
-    finish = 1440 - (index + 0.5f) * sweep;
+    float rotation = 1440;
+    for (int i = 0; i < slices.length(); i++) {
+      sweeps[i] = (float) slices.optJSONObject(i).optDouble("degrees", 360.0 / slices.length());
+      if (i < index) rotation -= sweeps[i];
+    }
+    finish = rotation - sweeps[index] / 2;
     result = slices.optJSONObject(index).optString("name");
     setContentDescription("Wheel result: " + result);
   }
@@ -53,6 +58,7 @@ final class CardWheel extends View {
     canvas.save();
     canvas.rotate(angle - 90);
     for (int i = 0; i < slices.length(); i++) {
+      float sweep = sweeps[i];
       JSONObject card = slices.optJSONObject(i);
       boolean curse = card.optString("kind").equals("curse");
       paint.setColor(curse ? 0xffae2362 : i % 2 == 0 ? 0xff12646b : 0xff503395);

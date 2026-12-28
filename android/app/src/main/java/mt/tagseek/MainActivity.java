@@ -179,6 +179,7 @@ public class MainActivity extends Activity {
   private LinearLayout base(String s) {
     destroyMap();
     screen = s;
+    setupTabs = null;
     root = new LinearLayout(this);
     root.setOrientation(LinearLayout.VERTICAL);
     root.setBackground(
@@ -337,6 +338,7 @@ public class MainActivity extends Activity {
         info,
         text("Stay inside a scheduled shrinking zone and avoid seekers.", 15, MUTED, false),
         8);
+    add(body, text("Version 0.1.0", 13, MUTED, false), 18);
     healthStarted = System.currentTimeMillis();
     nextHealth = 0;
     checkServer();
@@ -702,6 +704,81 @@ public class MainActivity extends Activity {
     }
   }
 
+  // Keep the same input views alive across tabs, including map points and custom rows.
+  private final class SetupTabs {
+    final java.util.LinkedHashMap<String, LinearLayout> pages = new java.util.LinkedHashMap<>();
+    final java.util.Map<String, Button> buttons = new java.util.HashMap<>();
+    final String[] names;
+    int selected;
+
+    SetupTabs(boolean hide) {
+      names = hide ? new String[]{"Game", "Teams", "Zone", "Scoring", "Transport", "Tokens"}
+                   : new String[]{"Game", "Teams", "Scoring", "Transport", "Tokens"};
+      LinearLayout strip = new LinearLayout(MainActivity.this);
+      strip.setOrientation(LinearLayout.VERTICAL);
+      root.addView(strip, 1, new LinearLayout.LayoutParams(-1, -2));
+      LinearLayout row = null;
+      for (int i = 0; i < names.length; i++) {
+        if (i % 3 == 0) {
+          row = new LinearLayout(MainActivity.this);
+          add(strip, row, 5);
+        }
+        String name = names[i];
+        Button b = new Button(MainActivity.this);
+        b.setAllCaps(false);
+        b.setText(name);
+        b.setTextSize(14);
+        b.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        b.setPadding(dp(2), 0, dp(2), 0);
+        b.setOnClickListener(v -> show(name));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(44), 1);
+        lp.setMargins(dp(2), 0, dp(2), 0);
+        row.addView(b, lp);
+        buttons.put(name, b);
+        LinearLayout page = new LinearLayout(MainActivity.this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        pages.put(name, page);
+        add(body, page, 0);
+      }
+    }
+
+    void show(String name) {
+      View focused = getCurrentFocus();
+      if (focused != null) {
+        focused.clearFocus();
+        getSystemService(android.view.inputmethod.InputMethodManager.class)
+            .hideSoftInputFromWindow(focused.getWindowToken(), 0);
+      }
+      for (int i = 0; i < names.length; i++) {
+        boolean on = names[i].equals(name);
+        if (on) selected = i;
+        pages.get(names[i]).setVisibility(on ? View.VISIBLE : View.GONE);
+        Button b = buttons.get(names[i]);
+        b.setSelected(on);
+        b.setTextColor(on ? BG : WHITE);
+        b.setBackground(bg(on ? TEAL : PANEL, 10, on ? 0 : LINE));
+      }
+      msg.setVisibility(View.GONE);
+      scroll.scrollTo(0, 0);
+    }
+
+    void navigation(boolean hide) {
+      for (int i = 0; i < names.length; i++) {
+        final int index = i;
+        LinearLayout page = pages.get(names[i]);
+        if (i + 1 < names.length)
+          btn(page, "Next: " + names[i + 1], true, () -> show(names[index + 1]));
+        btn(page, i > 0 ? "Previous" : "Back to team count", false, () -> {
+          if (index > 0) show(names[index - 1]);
+          else groupScreen(hide);
+        });
+      }
+      show(names[0]);
+    }
+  }
+
+  private SetupTabs setupTabs;
+
   private void createScreen(
       boolean hide, int active, int seekers, String hideAction, boolean manual) {
     base("create");
@@ -717,10 +794,13 @@ public class MainActivity extends Activity {
             + " seeker(s) · "
             + total
             + " slots");
-    label(body, "Your player name");
-    EditText hostName = input(body, "Name", "Host", InputType.TYPE_CLASS_TEXT);
+    SetupTabs tabs = new SetupTabs(hide);
+    setupTabs = tabs;
+    LinearLayout game = tabs.pages.get("Game"), teamsPage = tabs.pages.get("Teams");
+    label(game, "Your player name");
+    EditText hostName = input(game, "Name", "Host", InputType.TYPE_CLASS_TEXT);
     LinearLayout timings = panel();
-    add(body, timings, 14);
+    add(game, timings, 14);
     add(timings, text("Game schedule", 20, TEAL, true), 0);
     DateValue end =
         new DateValue(timings, "Game ends at", System.currentTimeMillis() + 2 * 3600000L);
@@ -745,7 +825,7 @@ public class MainActivity extends Activity {
     CheckBox shareDestinations = hide ? null : check(timings, "Show all team destinations", false);
     CheckBox seekerVisible = hide ? null : check(timings, "Seekers can see other seekers", false);
     LinearLayout scoring = panel();
-    add(body, scoring, 14);
+    add(tabs.pages.get("Scoring"), scoring, 14);
     add(scoring, text("Scoring rules", 20, TEAL, true), 0);
     add(
         scoring,
@@ -792,7 +872,7 @@ public class MainActivity extends Activity {
     java.util.ArrayList<StageRow> stages = new java.util.ArrayList<>();
     if (hide) {
       LinearLayout z = panel();
-      add(body, z, 16);
+      add(tabs.pages.get("Zone"), z, 16);
       add(z, text("Scheduled shrinking zone", 20, TEAL, true), 0);
       center = coords(z);
       label(z, "Initial radius (metres)");
@@ -846,10 +926,10 @@ public class MainActivity extends Activity {
     EditText[][] goals = new EditText[total][];
     CheckBox[] initial = new CheckBox[total];
     String[] defaults = {"Red", "Blue", "Green", "Yellow", "Purple", "Orange"};
-    add(body, text("Teams", 23, WHITE, true), 20);
+    add(teamsPage, text("Teams", 23, WHITE, true), 20);
     for (int i = 0; i < total; i++) {
       LinearLayout p = panel();
-      add(body, p, 12);
+      add(teamsPage, p, 12);
       add(p, text("Team / player " + (i + 1), 19, WHITE, true), 0);
       colours[i] = i;
       swatches[i] = colourPicker(p, colours, i, swatches);
@@ -869,15 +949,26 @@ public class MainActivity extends Activity {
       }
     }
     LinearLayout currency = panel();
-    add(body, currency, 16);
+    add(tabs.pages.get("Tokens"), currency, 16);
     add(currency, text("Tokens, prices & challenges", 20, TEAL, true), 0);
     label(currency, "Starting tokens per team");
     EditText tokens = input(currency, "0", "0", InputType.TYPE_CLASS_NUMBER);
+    LinearLayout transport = panel();
+    add(tabs.pages.get("Transport"), transport, 14);
+    add(transport, text("Standard tickets", 20, TEAL, true), 0);
+    add(transport, text("Enable the modes available in the shop. Golden Tickets still cover all modes.",
+        14, MUTED, false), 6);
+    add(transport, text("Tokens per minute. Use up to two decimals. The total rounds up once.",
+        14, MUTED, false), 8);
     EditText[] prices = new EditText[MODES.length];
-    add(currency, text("Team tickets (30 minutes each)", 17, TEAL, true), 14);
+    CheckBox[] enabledModes = new CheckBox[MODES.length];
     for (int i = 0; i < MODES.length; i++) {
-      label(currency, MODES[i].toUpperCase(Locale.ROOT) + " price in tokens");
-      prices[i] = input(currency, "0", MODES[i].equals("train") ? "10" : "5", InputType.TYPE_CLASS_NUMBER);
+      String mode = MODES[i];
+      enabledModes[i] = check(transport, mode.substring(0, 1).toUpperCase(Locale.ROOT) + mode.substring(1), true);
+      LinearLayout rate = options(transport, enabledModes[i]);
+      label(rate, "Tokens per minute");
+      prices[i] = input(rate, "0.00", mode.equals("train") ? "0.30" : "0.15",
+          InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
     }
     add(currency, text("Team cards", 17, TEAL, true), 14);
     label(currency, "Spin price in tokens");
@@ -898,7 +989,7 @@ public class MainActivity extends Activity {
           else message("Maximum 24 challenges.");
         });
     btn(
-        body,
+        tabs.pages.get("Tokens"),
         "Create private lobby",
         true,
         () -> {
@@ -908,6 +999,13 @@ public class MainActivity extends Activity {
                 tasks = new JSONArray(),
                 stageData = new JSONArray();
             for (int i = 0; i < total; i++) {
+              if (names[i].getText().toString().trim().isEmpty() || (!hide &&
+                  (destinations[i].getText().toString().trim().isEmpty()
+                   || goals[i][0].length() == 0 || goals[i][1].length() == 0))) {
+                tabs.show("Teams");
+                error("Complete the name and any destination details for team " + (i + 1) + ".");
+                return;
+              }
               JSONObject t =
                   new JSONObject()
                       .put("colour", colours[i])
@@ -920,6 +1018,7 @@ public class MainActivity extends Activity {
               if (manual && initial[i].isChecked()) assigned.put(i);
             }
             if (manual && assigned.length() != active) {
+              tabs.show("Teams");
               error(
                   "Select exactly "
                       + active
@@ -929,6 +1028,7 @@ public class MainActivity extends Activity {
               return;
             }
             if (end.value <= System.currentTimeMillis() + delay.value * 1000L) {
+              tabs.show("Game");
               error("Choose an end time after the initial grace period.");
               return;
             }
@@ -945,8 +1045,17 @@ public class MainActivity extends Activity {
                   .put("distance_max_points", integer(dMax))
                   .put("distance_step_m", integer(dStep))
                   .put("distance_deduction", integer(dDeduct));
-            JSONObject ticketPrices = new JSONObject();
-            for (int i = 0; i < MODES.length; i++) ticketPrices.put(MODES[i], integer(prices[i]));
+            JSONObject ticketRates = new JSONObject();
+            for (int i = 0; i < MODES.length; i++) {
+              if (!enabledModes[i].isChecked()) continue;
+              String rate = prices[i].getText().toString().trim().replace(',', '.');
+              if (!rate.matches("[0-9]+([.][0-9]{1,2})?") || Double.parseDouble(rate) > 100000) {
+                tabs.show("Transport");
+                error("Enter a " + MODES[i] + " rate from 0 to 100000 with up to two decimals.");
+                return;
+              }
+              ticketRates.put(MODES[i], Double.parseDouble(rate));
+            }
             for (CatalogRow row : challenges) tasks.put(row.json());
             JSONObject payload =
                 new JSONObject()
@@ -963,7 +1072,7 @@ public class MainActivity extends Activity {
                     .put("seekers_visible", !hide && seekerVisible.isChecked())
                     .put("scoring", score)
                     .put("starting_tokens", integer(tokens))
-                    .put("ticket_prices", ticketPrices)
+                    .put("ticket_rates", ticketRates)
                     .put("spin_price", integer(spinPrice))
                     .put("draw_price", integer(drawPrice))
                     .put("challenges", tasks);
@@ -985,7 +1094,7 @@ public class MainActivity extends Activity {
             error("Complete all team names, map points and valid timing / scoring settings.");
           }
         });
-    btn(body, "Back", false, () -> groupScreen(hide));
+    tabs.navigation(hide);
   }
 
   interface PickListener {
@@ -1045,7 +1154,7 @@ public class MainActivity extends Activity {
     picker.getSettings().setAllowContentAccess(false);
     picker
         .getSettings()
-        .setUserAgentString("TagSeek/5.1 Android (OpenStreetMap interactive viewer)");
+        .setUserAgentString("TagSeek/0.1.0 Android (OpenStreetMap interactive viewer)");
     picker.addJavascriptInterface(
         new PointPickerBridge(
             (a, b) -> {
@@ -1421,7 +1530,7 @@ public class MainActivity extends Activity {
       map.getSettings().setAllowFileAccess(true);
       map.getSettings().setAllowContentAccess(false);
       map.getSettings()
-          .setUserAgentString("TagSeek/5.1 Android (interactive OpenStreetMap viewer)");
+          .setUserAgentString("TagSeek/0.1.0 Android (interactive OpenStreetMap viewer)");
       map.setWebViewClient(
           new WebViewClient() {
             @Override
@@ -1968,9 +2077,12 @@ public class MainActivity extends Activity {
   private void renderTickets(JSONObject s, JSONObject eco, boolean active) {
     String current = eco.optString("transport");
     add(aux, text("Team transport  /  " + current.toUpperCase(Locale.ROOT), 19, TEAL, true), 16);
-    add(aux, text("Activate before boarding. Each ticket covers one mode for "
-        + eco.optInt("ticket_minutes") + " minutes. Switching or walking never pauses a timer.",
-        14, MUTED, false), 6);
+    JSONObject rates = eco.optJSONObject("ticket_rates");
+    String instructions = rates == null
+        ? "Activate before boarding. Each ticket covers one mode for " + eco.optInt("ticket_minutes") + " minutes."
+        : rates.length() == 0 ? "Standard transport is disabled for this game."
+        : "Choose the minutes to buy. Activate before boarding. Switching modes does not pause a timer.";
+    add(aux, text(instructions, 14, MUTED, false), 6);
     if (!current.equals("walk") && active)
       btn(aux, "Switch to walking", false, () -> ticketAction("walk", "select", "Walk"));
     JSONObject timers = eco.optJSONObject("timers");
@@ -1985,22 +2097,47 @@ public class MainActivity extends Activity {
           btn(aux, "Travel by " + mode, false, () -> ticketAction(mode, "select", "Use Golden Ticket"));
     }
     for (String mode : MODES) {
+      if (rates != null && !rates.has(mode)) continue;
       JSONObject ticket = eco.optJSONObject("tickets").optJSONObject(mode);
       int price = eco.optJSONObject("ticket_prices").optInt(mode);
       long until = ticket.optLong("until");
       boolean running = until > s.optLong("server_time");
       LinearLayout card = panel();
       add(aux, card, 8);
-      add(card, text(mode.toUpperCase(Locale.ROOT) + "  /  " + price + " tokens", 17, WHITE, true), 0);
+      boolean free = rates == null ? price == 0 : rates.optDouble(mode) == 0;
+      boolean canBuy = active && !task && (locks == null ||
+          (!locks.optBoolean("tickets") && (free || !locks.optBoolean("wallet"))));
+      String cost = rates == null ? price + " tokens" : rates.optString(mode) + " tokens/min";
+      add(card, text(mode.toUpperCase(Locale.ROOT) + "  /  " + cost, 17, WHITE, true), 0);
       add(card, text(ticket.optInt("quantity") + " unused"
           + (running ? "  /  expires " + clock(until) : ""), 14, MUTED, false), 4);
-      btn(card, "Buy ticket", false, () -> ticketAction(mode, "buy", "Buy for " + price + " tokens", price))
-          .setEnabled(active && eco.optInt("tokens") >= price && (locks == null ||
-              (!locks.optBoolean("tickets") && !(price > 0 && locks.optBoolean("wallet")))));
+      if (rates != null) {
+        int percent = eco.optInt("ticket_percent", 100);
+        if (percent > 100)
+          add(card, text("Inflation: +" + (percent - 100) + "% on your next ticket", 14, AMBER, true), 6);
+        btn(card, "Choose minutes", false, () -> buyMinutes(mode, rates.optDouble(mode),
+            percent, eco.optInt("tokens"))).setEnabled(canBuy);
+      } else {
+        btn(card, "Buy ticket", false, () -> ticketAction(mode, "buy", "Buy for " + price + " tokens", price))
+            .setEnabled(canBuy && eco.optInt("tokens") >= price);
+      }
       if (active && !task && !golden && running && !mode.equals(current))
         btn(card, "Resume " + mode, true, () -> ticketAction(mode, "select", "Resume"));
-      if (active && !task && !golden && !running && ticket.optInt("quantity") > 0)
+      boolean canActivate = active && !task && !golden && !running;
+      if (rates == null && canActivate && ticket.optInt("quantity") > 0) {
         btn(card, "Activate " + mode, true, () -> ticketAction(mode, "activate", "Start timer"));
+      } else if (rates != null) {
+        JSONObject durations = ticket.optJSONObject("durations");
+        java.util.TreeSet<Integer> sorted = new java.util.TreeSet<>();
+        for (java.util.Iterator<String> it = durations.keys(); it.hasNext();)
+          sorted.add(Integer.valueOf(it.next()));
+        for (int minutes : sorted) {
+          String held = minutes + " min (x" + durations.optInt(String.valueOf(minutes)) + ")";
+          btn(card, "Activate " + held, true,
+              () -> ticketAction(mode, "activate", "Start " + minutes + " minutes", null, minutes))
+              .setEnabled(canActivate);
+        }
+      }
     }
     JSONArray flags = array(eco, "movement_flags");
     if (flags.length() > 0) {
@@ -2013,18 +2150,70 @@ public class MainActivity extends Activity {
     }
   }
 
+  private void buyMinutes(String mode, double rate, int percent, int balance) {
+    LinearLayout p = panel();
+    label(p, "Minutes of travel");
+    EditText minutes = input(p, "Enter minutes", "10", InputType.TYPE_CLASS_NUMBER);
+    minutes.setSelectAllOnFocus(true);
+    TextView total = text("", 17, TEAL, true);
+    add(p, total, 12);
+    add(p, text("Team balance: " + balance + " tokens. "
+        + (percent > 100 ? "Includes " + (percent - 100) + "% Inflation. " : "")
+        + "The total rounds up. Activate later to start the timer.", 14, MUTED, false), 8);
+    AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Buy " + mode + " time")
+        .setView(p).setNegativeButton("Cancel", null).setPositiveButton("Buy", null).show();
+    Button buy = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+    Runnable preview = () -> {
+      buy.setEnabled(false);
+      int duration;
+      try {
+        duration = integer(minutes);
+      } catch (NumberFormatException ignored) {
+        duration = 0;
+      }
+      if (duration < 1 || duration > 10080) {
+        total.setText("Enter 1 to 10080 whole minutes.");
+        return;
+      }
+      final int count = duration;
+      long price = (Math.round(rate * 100) * count * percent + 9999L) / 10000L;
+      total.setText(count + " min at " + rate + " tokens/min = " + price + " tokens"
+          + (price > balance ? " (insufficient balance)" : ""));
+      buy.setEnabled(price <= balance);
+      buy.setOnClickListener(v -> {
+        try {
+          roomAction("shop/ticket", new JSONObject().put("mode", mode).put("action", "buy")
+              .put("minutes", count).put("quoted_price", price));
+          dialog.dismiss();
+        } catch (Exception e) {
+          error(e.getMessage());
+        }
+      });
+    };
+    minutes.addTextChangedListener(new android.text.TextWatcher() {
+      public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+      public void onTextChanged(CharSequence s, int start, int before, int count) {}
+      public void afterTextChanged(android.text.Editable s) { preview.run(); }
+    });
+    preview.run();
+  }
+
   private void ticketAction(String mode, String action, String label) {
     ticketAction(mode, action, label, null);
   }
 
   private void ticketAction(String mode, String action, String label, Integer quotedPrice) {
+    ticketAction(mode, action, label, quotedPrice, null);
+  }
+
+  private void ticketAction(String mode, String action, String label, Integer quotedPrice, Integer minutes) {
     new AlertDialog.Builder(this)
         .setTitle("Team transport / " + mode)
         .setMessage(label + "? This applies to the whole team.")
         .setNegativeButton("Cancel", null)
         .setPositiveButton("Confirm", (d, w) -> {
           try {
-            roomAction("shop/ticket", new JSONObject().put("mode", mode).put("action", action).put("quoted_price", quotedPrice));
+            roomAction("shop/ticket", new JSONObject().put("mode", mode).put("action", action).put("quoted_price", quotedPrice).put("minutes", minutes));
           } catch (Exception e) {
             error(e.getMessage());
           }
@@ -2052,12 +2241,13 @@ public class MainActivity extends Activity {
         int cost = prices.optInt(method);
         String title = (method.equals("spin") ? "Spin" : "Draw two") + " / " + cost + " tokens";
         String rule = method.equals("spin")
-            ? "Win an eligible Epic or Legendary bonus, or take an immediate curse. Equal odds per card."
+            ? "Win an Epic or Legendary bonus, or take an immediate curse."
             : "Keep one of two cards. Use bonuses yourself or send a curse to another eligible team.";
         add(aux, text(rule, 14, MUTED, false), 8);
         if (method.equals("spin") && eco.optInt("spin_count") > 0) {
-          add(aux, text(eco.optInt("spin_curses") + " of " + eco.optInt("spin_count")
-              + " outcomes are curses for your current role.", 14, AMBER, true), 4);
+          int chance = eco.optInt("spin_bonus_percent",
+              100 - Math.round(100f * eco.optInt("spin_curses") / eco.optInt("spin_count")));
+          add(aux, text(chance + "% bonus  /  " + (100 - chance) + "% curse", 14, TEAL, true), 4);
         }
         btn(aux, title, true, () -> new AlertDialog.Builder(this).setTitle(title)
             .setMessage(rule).setNegativeButton("Cancel", null)
@@ -2188,9 +2378,63 @@ public class MainActivity extends Activity {
     }
   }
 
+  private void revealDraw(JSONObject offer) {
+    JSONArray cards = array(offer, "cards");
+    if (cards.length() != 2) return;
+    ScrollView viewport = new ScrollView(this);
+    LinearLayout deck = new LinearLayout(this);
+    deck.setOrientation(LinearLayout.VERTICAL);
+    deck.setBackgroundColor(BG);
+    deck.setPadding(dp(14), dp(6), dp(14), dp(16));
+    viewport.addView(deck);
+    AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Draw two / keep one")
+        .setView(viewport).setNegativeButton("Choose later", null).create();
+    popup = dialog;
+    for (int i = 0; i < 2; i++) {
+      final int slot = i;
+      FrameLayout holder = new FrameLayout(this);
+      add(deck, holder, 10);
+      LinearLayout face = cardFace(cards.optJSONObject(i));
+      holder.addView(face);
+      Button keep = btn(face, "Keep this card", true, () -> {
+        dialog.dismiss();
+        cardAction("pick", "offer", offer.optString("id"), "slot", slot);
+      });
+      if (!android.animation.ValueAnimator.areAnimatorsEnabled()) continue;
+      TextView back = text("TAG  &  SEEK", 20, TEAL, true);
+      back.setGravity(Gravity.CENTER);
+      back.setLetterSpacing(0.14f);
+      back.setBackground(bg(0xff402360, 19, TEAL));
+      holder.addView(back, new FrameLayout.LayoutParams(-1, -1));
+      holder.setCameraDistance(dp(3600));
+      face.setVisibility(View.INVISIBLE);
+      keep.setEnabled(false);
+      holder.setAlpha(0f);
+      holder.setTranslationY(dp(60));
+      holder.setTranslationX(dp(i == 0 ? -42 : 42));
+      holder.setRotation(i == 0 ? -9 : 9);
+      holder.animate().alpha(1f).rotation(0).translationX(0).translationY(0)
+          .setStartDelay(i * 160L).setDuration(280)
+          .withEndAction(() -> holder.animate().rotationY(90).setStartDelay(160 + slot * 90L)
+              .setDuration(175).withEndAction(() -> {
+                back.setVisibility(View.GONE);
+                face.setVisibility(View.VISIBLE);
+                holder.setRotationY(-90);
+                holder.animate().rotationY(0).setStartDelay(0).setDuration(220)
+                    .withEndAction(() -> keep.setEnabled(true)).start();
+              }).start()).start();
+    }
+    dialog.show();
+  }
+
   private LinearLayout cardPanel(JSONObject card) {
-    LinearLayout p = panel();
+    LinearLayout p = cardFace(card);
     add(aux, p, 8);
+    return p;
+  }
+
+  private LinearLayout cardFace(JSONObject card) {
+    LinearLayout p = panel();
     add(p, text(card.optString("name") + (card.has("quantity") ? " x" + card.optInt("quantity") : ""),
         18, WHITE, true), 0);
     add(p, text(card.optString("rarity").toUpperCase(Locale.ROOT) + " / " + card.optString("kind"),
@@ -3017,6 +3261,10 @@ public class MainActivity extends Activity {
               }
             }, 2000);
           }
+          if (resumed && endpoint.equals("cards/draw") && "draw".equals(data.optString("method"))) {
+            JSONObject offer = r.optJSONObject("economy").optJSONObject("offer");
+            if (offer != null) revealDraw(offer);
+          }
           showGame();
         });
   }
@@ -3122,6 +3370,10 @@ public class MainActivity extends Activity {
 
   @Override
   public void onBackPressed() {
+    if (screen.equals("create") && setupTabs != null && setupTabs.selected > 0) {
+      setupTabs.show(setupTabs.names[setupTabs.selected - 1]);
+      return;
+    }
     if (session.joined()) {
       if (!tab.equals("game")) {
         tab = "game";

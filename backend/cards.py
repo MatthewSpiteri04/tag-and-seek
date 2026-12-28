@@ -122,12 +122,18 @@ def inflation(t):
     return next((c for c in t["curses"] if c["name"] in INFLATION), None)
 
 
-def prices(room, t):
-    price = room["ticket_prices"]
+def ticket_percent(t):
     extra = inflation(t)
-    if not extra:
-        return price
-    return {k: (v * INFLATION[extra["name"]] + 99) // 100 for k, v in price.items()}
+    return INFLATION[extra["name"]] if extra else 100
+
+
+def prices(room, t, minutes=30):
+    percent = ticket_percent(t)
+    rates = room["rate_hundredths"]
+    if rates is None:
+        return {k: (v * percent + 99) // 100 for k, v in room["ticket_prices"].items()}
+    # Round up once, after multiplying the entire duration and any Inflation curse.
+    return {k: (v * minutes * percent + 9999) // 10000 for k, v in rates.items()}
 
 
 def expire(room, current):
@@ -219,6 +225,18 @@ def award(room, me, card, spin, current):
             trigger_trojan(room, me, current)
 
 
+def spin_groups(choices):
+    bonuses = [c for c in choices if c["kind"] == "bonus"]
+    curses = [c for c in choices if c["kind"] == "curse"]
+    return [group for group in (bonuses, curses) if group]
+
+
+def spin_pick(choices):
+    # Choose the category first so adding more curses cannot dilute bonus odds.
+    groups = spin_groups(choices)
+    return secrets.choice(groups[secrets.randbelow(len(groups))])
+
+
 def offer(room, me, method, current):
     t = room["teams"][me]
     require(not t["offer"], "Choose your outstanding card first.")
@@ -227,21 +245,25 @@ def offer(room, me, method, current):
     require(t["tokens"] >= price, "Not enough tokens.")
     choices = pool(room, me, method != "draw")
     require(len(choices) >= (2 if method == "draw" else 1), "Too few eligible cards.")
-    first = secrets.choice(choices)
+    first = secrets.choice(choices) if method == "draw" else spin_pick(choices)
     t["tokens"] -= price
     if method == "spin":
         award(room, me, first, True, current)
     else:
         if method == "draw":
             choices.remove(first)
-        t["offer"] = dict(id=secrets.token_hex(12), method=method,
-                          cards=[first, secrets.choice(choices)])
+        second = secrets.choice(choices) if method == "draw" else spin_pick(choices)
+        t["offer"] = dict(id=secrets.token_hex(12), method=method, cards=[first, second])
     if method == "spin":
         outcome = room["effects"][-1]
         if first["kind"] == "bonus":
             outcome = next(m for m in reversed(room["effects"]) if m["action"] == "Won")
-        return dict(slices=[dict(name=hidden_result(c)["name"], kind=c["kind"]) for c in choices],
-                    index=choices.index(first), outcome=hidden_result(outcome))
+        groups = spin_groups(choices)
+        slices = [dict(name=hidden_result(c)["name"], kind=c["kind"],
+                       degrees=360 / len(groups) / len(group))
+                  for group in groups for c in group]
+        ordered = [c for group in groups for c in group]
+        return dict(slices=slices, index=ordered.index(first), outcome=hidden_result(outcome))
 
 
 def pick(room, me, offer_id, slot, current):
@@ -294,12 +316,14 @@ def summary(room, me, current):
     if pending and pending["method"] == "lucky" and t["role"] in ACTIVE and room["phase"] == "playing":
         for i, card in enumerate(pending["cards"]):
             if not valid_recipient(room, me, card):
-                pending["cards"][i] = secrets.choice(pool(room, me, True))
+                pending["cards"][i] = spin_pick(pool(room, me, True))
                 pending["id"] = secrets.token_hex(12)
     if pending and pending["method"] == "lucky":
         pending = dict(pending, cards=[hidden_result(c) for c in pending["cards"]])
     spins = pool(room, me, True) if t["role"] in ACTIVE else []
+    groups = spin_groups(spins)
     return dict(
+        spin_bonus_percent=100 // len(groups) if groups and groups[0][0]["kind"] == "bonus" else 0,
         spin_count=len(spins), spin_curses=sum(c["kind"] == "curse" for c in spins),
         prices=room["prices"], offer=pending,
         restrictions=restrictions(t),

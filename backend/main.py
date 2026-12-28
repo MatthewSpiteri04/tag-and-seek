@@ -11,6 +11,7 @@ import math
 import secrets
 import time
 from contextlib import asynccontextmanager, suppress
+from decimal import Decimal
 from threading import RLock
 from typing import Annotated, Literal
 
@@ -66,7 +67,7 @@ async def lifespan(_app):
             await task
 
 
-app = FastAPI(title="Tag & Seek", version="5.1.0", lifespan=lifespan)
+app = FastAPI(title="Tag & Seek", version="0.1.0", lifespan=lifespan)
 
 
 def random_code():
@@ -143,7 +144,13 @@ class TicketPrices(ConfigModel):
     train: int = Field(default=10, ge=0, le=100000)
 
 
+StandardMode = Literal["bus", "metro", "tram", "train"]
+MinuteRate = Annotated[Decimal, Field(ge=0, le=100000, decimal_places=2)]
+MAX_TICKET_MINUTES = 7 * 24 * 60
+
+
 class TicketAction(ConfigModel):
+    minutes: int | None = Field(default=None, ge=1, le=MAX_TICKET_MINUTES, strict=True)
     quoted_price: int | None = Field(default=None, ge=0)
     mode: Literal["bus", "tram", "metro", "train", "walk", "car", "ferry"]
     action: Literal["buy", "activate", "select"]
@@ -168,7 +175,9 @@ class CreateRoom(ConfigModel):
     scoring: ScoreConfig = Field(default_factory=ScoreConfig)
     spin_price: int = Field(default=5, ge=1, le=100000)
     draw_price: int = Field(default=5, ge=1, le=100000)
+    # Legacy presets use a flat price for a 30-minute ticket.
     ticket_prices: TicketPrices = Field(default_factory=TicketPrices)
+    ticket_rates: dict[StandardMode, MinuteRate] | None = None
     starting_tokens: int = Field(default=0, ge=0, le=100000)
     items: list[ItemConfig] = Field(default_factory=list, max_length=24)
     challenges: list[ChallengeConfig] = Field(default_factory=list, max_length=24)
@@ -859,6 +868,9 @@ def economy_view(r, me, current, host):
     return {
         "tokens": own["tokens"],
         "ticket_prices": cards.prices(r, own),
+        "ticket_rates": ({mode: cents / 100 for mode, cents in r["rate_hundredths"].items()}
+                         if r["rate_hundredths"] is not None else None),
+        "ticket_percent": cards.ticket_percent(own),
         "ticket_minutes": TICKET_MS // 60000,
         "tickets": own["tickets"],
         "transport": transport(own, current),
@@ -1140,7 +1152,7 @@ def validate_photo(encoded):
 
 @app.get("/health")
 def health():
-    return {"ok": True, "game": "Tag & Seek", "version": 5, "release": "5.1.0"}
+    return {"ok": True, "game": "Tag & Seek", "version": 5, "release": "0.1.0"}
 
 
 @app.get("/")
@@ -1155,6 +1167,11 @@ def create(data: CreateRoom):
         prune_expired(current)
         if len(ROOMS) >= 200:
             fail(503, "Server full; try again later.")
+        if data.ticket_rates is not None and "ticket_prices" in data.model_fields_set:
+            fail(400, "Choose either per-minute rates or legacy flat prices.")
+        rates = None if data.ticket_rates is None else {
+            mode: int(rate * 100) for mode, rate in data.ticket_rates.items()
+        }
         n = len(data.teams)
         if data.active_count + data.seeker_count != n:
             fail(400, "Runner/hider and seeker counts must match the team slots.")
@@ -1232,7 +1249,8 @@ def create(data: CreateRoom):
                 active_ms=0,
                 active_since=None,
                 tokens=data.starting_tokens,
-                tickets={mode: dict(quantity=0, until=0) for mode in data.ticket_prices.model_dump()},
+                tickets={mode: dict(quantity=0, until=0, durations={})
+                         for mode in data.ticket_prices.model_dump()},
                 transport="walk",
                 motion=None,
                 flag_times={},
@@ -1256,6 +1274,7 @@ def create(data: CreateRoom):
         member = add_member(teams[0], data.player)
         r = dict(
             ticket_prices=data.ticket_prices.model_dump(),
+            rate_hundredths=rates,
             movement_flags=[],
             public_logs=data.public_logs,
             logs=[],
@@ -1596,8 +1615,17 @@ def ticket(code: str, data: TicketAction, authorization: AUTH = None):
         locks = cards.restrictions(t)
         if mode != "walk" and locks["task"]:
             fail(409, "Complete your Herculean Task before using transport.")
+        rates = r["rate_hundredths"]
+        if data.action != "select" and rates is not None:
+            if mode not in rates:
+                fail(409, "This standard transport mode is disabled.")
+            if data.minutes is None:
+                fail(400, "Select a ticket duration in minutes.")
+        elif data.minutes is not None:
+            fail(400, "Duration does not apply to this action.")
+        minutes = data.minutes or TICKET_MS // 60000
         if data.action == "buy":
-            price = cards.prices(r, t)[mode]
+            price = cards.prices(r, t, minutes)[mode]
             if locks["tickets"] or (price and locks["wallet"]):
                 fail(409, "An active curse blocks ticket purchases.")
             if data.quoted_price is not None and price != data.quoted_price:
@@ -1606,15 +1634,19 @@ def ticket(code: str, data: TicketAction, authorization: AUTH = None):
                 fail(409, "Not enough tokens.")
             t["tokens"] -= price
             entry["quantity"] += 1
+            entry["durations"][minutes] = entry["durations"].get(minutes, 0) + 1
             extra = cards.inflation(t)
             if extra:
                 t["curses"].remove(extra)
         else:
             if data.action == "activate":
-                if entry["quantity"] < 1 or entry["until"] > current:
+                if not entry["durations"].get(minutes) or entry["until"] > current:
                     fail(409, "An unused ticket and no running timer are required.")
                 entry["quantity"] -= 1
-                entry["until"] = current + TICKET_MS
+                entry["durations"][minutes] -= 1
+                if not entry["durations"][minutes]:
+                    del entry["durations"][minutes]
+                entry["until"] = current + minutes * 60000
             elif (mode != "walk" and t["timers"].get("Golden Ticket", 0) <= current
                   and (not entry or entry["until"] <= current)):
                 fail(409, "Activate a valid ticket for this transport first.")

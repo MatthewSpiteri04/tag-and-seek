@@ -464,7 +464,8 @@ class GameTests(unittest.TestCase):
         self.assertFalse(self.state(3)["economy"]["messages"])
         self.play_card(1, "Inflation I", 2, 409)
 
-    def test_spin_and_shield(self):
+    @patch("cards.secrets.randbelow", return_value=1)
+    def test_spin_and_shield(self, _category):
         self.setup_room(starting_tokens=6, spin_price=3)
         self.start()
         self.live()
@@ -480,7 +481,8 @@ class GameTests(unittest.TestCase):
         self.assertEqual(eco["tokens"], 0)
         self.assertEqual(self.post(1, "/cards/draw", dict(method="spin")).status_code, 409)
 
-    def test_lucky_spin_and_golden_ticket(self):
+    @patch("cards.secrets.randbelow", return_value=0)
+    def test_lucky_spin_and_golden_ticket(self, _category):
         self.setup_room()
         self.start()
         self.live()
@@ -643,7 +645,8 @@ class GameTests(unittest.TestCase):
         result = self.post(1, "/cards/use", dict(name="Cleanse", target=1, curse_id=uid))
         self.assertEqual([c["name"] for c in result.json()["economy"]["curses"]], ["Inflation I"])
 
-    def test_hidden_trap_and_eligible_random_curse(self):
+    @patch("cards.secrets.randbelow", return_value=0)
+    def test_hidden_trap_and_eligible_random_curse(self, _category):
         self.setup_room(starting_tokens=20)
         self.start()
         self.live()
@@ -752,6 +755,82 @@ class GameTests(unittest.TestCase):
         self.assertEqual(response.status_code, status, response.text)
         if status == 200:
             return response.json()["economy"]
+
+    def test_spin_distribution_in_both_modes(self):
+        for mode in ("tag", "hide"):
+            self.setup_room(mode, starting_tokens=50)
+            self.start()
+            self.live()
+            for team in (1, 2):
+                room = main.ROOMS[self.code]
+                choices = cards.pool(room, team, True)
+                for category, expected in enumerate(("bonus", "curse")):
+                    with patch("cards.secrets.randbelow", return_value=category) as roll:
+                        self.assertEqual(cards.spin_pick(choices)["kind"], expected)
+                        roll.assert_called_once_with(2)
+                with patch("cards.secrets.randbelow", return_value=0):
+                    result = self.post(team, "/cards/draw", dict(method="spin")).json()
+                self.assertEqual(result["economy"]["spin_bonus_percent"], 50)
+                slices = result["wheel"]["slices"]
+                for kind in ("bonus", "curse"):
+                    self.assertAlmostEqual(sum(c["degrees"] for c in slices if c["kind"] == kind), 180)
+                self.grant(team, "Lucky Spin")
+                with patch("cards.secrets.randbelow", side_effect=[1, 0]):
+                    offered = self.play_card(team, "Lucky Spin")["economy"]["offer"]
+                self.assertEqual([c["kind"] for c in offered["cards"]], ["curse", "bonus"])
+
+    def test_minute_ticket_inventory_and_billing(self):
+        self.setup_room(ticket_rates={"metro": 0.15, "bus": 1.50}, starting_tokens=20)
+        self.start()
+        self.live()
+        def ride(action, minutes, expected=200, **extra):
+            result = self.post(1, "/shop/ticket", dict(
+                mode="metro", action=action, minutes=minutes, **extra))
+            self.assertEqual(result.status_code, expected, result.text)
+            if expected == 200:
+                return result.json()["economy"]
+        self.assertEqual(ride("buy", 10, quoted_price=2)["tokens"], 18)
+        self.cast("Inflation I")
+        ride("buy", 20, 409, quoted_price=3)
+        self.assertEqual(ride("buy", 20, quoted_price=4)["tokens"], 14)
+        self.assertEqual(ride("buy", 20)["tokens"], 11)
+        ride("activate", 50, 409)
+        data = ride("activate", 20)
+        self.assertEqual(data["tickets"]["metro"]["durations"], {"10": 1, "20": 1})
+        self.assertEqual(data["tickets"]["metro"]["until"], self.time + 1200000)
+        ride("activate", 10, 409)
+        self.time += 1200000
+        self.assertEqual(self.state(1)["economy"]["transport"], "walk")
+        self.assertEqual(ride("activate", 10)["tickets"]["metro"]["until"], self.time + 600000)
+        ride("buy", 500, 409)
+        self.assertEqual(self.state(1)["economy"]["tokens"], 11)
+
+    def test_disabled_modes_and_golden_ticket(self):
+        self.setup_room(ticket_rates={}, starting_tokens=50)
+        self.start()
+        self.live()
+        for action in ("buy", "activate", "select"):
+            body = dict(mode="metro", action=action)
+            if action != "select":
+                body["minutes"] = 20
+            self.assertEqual(self.post(1, "/shop/ticket", body).status_code, 409)
+        self.grant(1, "Golden Ticket")
+        self.play_card(1, "Golden Ticket")
+        self.ticket("metro", "select")
+        self.ticket("metro", "buy", 409)
+
+    def test_minute_rate_validation(self):
+        for rates in ({"bus": -1}, {"bus": 0.001}, {"car": 1}, {"bus": 100001}):
+            self.assertEqual(self.client.post("/rooms", json=self.payload(ticket_rates=rates)).status_code, 422)
+        self.setup_room(ticket_rates={"tram": 0})
+        self.start()
+        self.live()
+        for invalid in (0, -2, 1.5, 10081, True):
+            body = dict(action="buy", mode="tram", minutes=invalid)
+            self.assertEqual(self.post(1, "/shop/ticket", body).status_code, 422)
+        self.ticket("tram", "buy", 400)
+        body = dict(action="buy", mode="tram", minutes=15)
+        self.assertEqual(self.post(1, "/shop/ticket", body).json()["economy"]["tokens"], 0)
 
     def test_ticket_inventory_and_independent_expiry(self):
         prices = dict(bus=2, metro=3, train=4, tram=1)

@@ -1,4 +1,4 @@
-# Tag & Seek 5.1
+# Tag & Seek 0.1.0
 
 Android 8 or newer • FastAPI • 2–32 teams • one phone per player
 
@@ -13,12 +13,12 @@ In Tag, enable **Show all team destinations** or set `"share_destinations": true
 1. Finish any games and save reports first. The server stores games and evidence in memory. A restart, sleep-related process loss or redeploy can clear all rooms.
 2. Copy the contents of this folder over your existing repository root. Keep your Git history. Push the changed backend, Android sources, presets, README and render.yaml to the linked branch. The APK is distributed separately.
 3. Render needs the actual backend changes, including cards.csv, cards.py, report.py, fonts and requirements.txt. The existing Blueprint can stay the same. In the web service's Deploys page verify the correct commit, or use Manual Deploy → Deploy latest commit. Keep a single instance with one worker and root directory backend. Build with `pip install -r requirements.txt` and start with `uvicorn main:app --host 0.0.0.0 --port $PORT --workers 1`.
-4. Check https://tag-seek-api.onrender.com/health for version 5. The app checks compatibility every eight seconds on the home screen and again before creation or joining. It does not install updates.
-5. The supplied APK is test-signed with a new key. Uninstall the previous test build first. Install v5 on every phone. For ongoing updates, build with your own stable signing key. Keep it outside the repository. Open android/ in Android Studio with JDK 17, Android SDK 35 and Gradle 8.9. The project does not include a Gradle wrapper. To change the server, edit Api.DEFAULT_BASE and rebuild.
+4. Check https://tag-seek-api.onrender.com/health for API version 5 and release 0.1.0. Deploy the new server before creating rooms with per-minute ticket rates. The app checks compatibility every eight seconds on the home screen and again before creation or joining. It does not install updates.
+5. The 0.1.0 APK uses the same test key as 5.1.0 and Android version code 7. Install it on every phone. For ongoing updates, build with your own stable signing key. Keep it outside the repository. Open android/ in Android Studio with JDK 17, Android SDK 35 and Gradle 8.9. The project does not include a Gradle wrapper. To change the server, edit Api.DEFAULT_BASE and rebuild.
 
 ## Host a game
 
-Choose Create a lobby. Configure Tag or Hide & Seek, or use Import lobby from JSON. Check your player name. The creator joins team one. Give the code only to trusted players. Anyone with the code can join any team before start, including the host team. All members of team one can start the game. Challenge submissions immediately award tokens once per team. Older presets with host_approval are accepted and the setting is ignored. The activity log defaults to private.
+Choose Create a lobby. Configure Tag or Hide & Seek, or use Import lobby from JSON. After choosing team counts, use the Game, Teams, Scoring, Transport and Tokens tabs. Hide & Seek adds Zone. Your entries stay in place as you switch tabs. Finish on Tokens to create the lobby. Check your player name. The creator joins team one. Give the code only to trusted players. Anyone with the code can join any team before start, including the host team. All members of team one can start the game. Challenge submissions immediately award tokens once per team. Older presets with host_approval are accepted and the setting is ignored. The activity log defaults to private.
 
 Players enter their own names after finding a lobby. Multiple players can choose an occupied team. A star marks the first active member, whose position represents the whole team. Each phone needs precise GPS and a recent fix before starting. Allow notification permission. Keep data available and check background operation before a long game. No GPS pause control is offered. System controls can still stop location access.
 
@@ -50,18 +50,18 @@ Before the first outing, try three devices across two teams. Check the same team
 
 ## Transport tickets and movement review
 
-Set each team's ticket costs in room setup or add `"ticket_prices": {"bus": 5, "metro": 5, "tram": 5, "train": 10}` to a preset. These are the defaults. Each price can be 0 to 100000 tokens. The starting balance defaults to zero, so provide starting tokens or challenges for paid travel.
+On Transport, check the standard modes available in the shop. Set a rate for each enabled mode from 0 to 100000 tokens per minute with up to two decimals. A zero rate is free. The default rates are 0.15 for bus, tram and metro, and 0.30 for train. In a preset, use `"ticket_rates": {"bus": 0.15, "metro": 0.25}` for bus and metro only. Omit a mode to disable it or use `"ticket_rates": {}` to disable standard tickets entirely. Golden Tickets retain access to all six modes. Legacy presets without ticket_rates retain the original 30-minute ticket_prices behaviour. Do not mix the two settings.
 
-Use Tokens to buy a ticket, then activate it before boarding. Activation selects that mode for the whole team. Each mode has an independent 30-minute server timer. Switching to walking or another valid ticket does not pause it. Expiry returns the selected mode to walking. A metro selection defers the ten-minute offline check until expiry or a switch. Eligible Tag seekers see the runner's last known metro location when fresh fixes stop. Stale markers cannot be used as live GPS fixes.
+In Tokens, choose a mode and enter 1 to 10080 whole minutes. The team pays at purchase. The server multiplies minutes by the rate, applies any Inflation surcharge and rounds the total up to the nearest whole token. For example, 15 minutes at 0.15 costs 3 tokens. A changed price requires a fresh confirmation. Each unused ticket retains its purchased duration. Activate it when boarding. Switching modes does not pause a running timer. Expiry returns the selected mode to walking. A metro selection defers the ten-minute offline check until expiry or a switch. Eligible Tag seekers see the runner's last known metro location when fresh fixes stop. Stale markers cannot be used as live GPS fixes.
 
 The team and host can review the latest movement flags under Tokens. The server checks the GPS leader's displacement over three consecutive 15 to 35 second intervals, subtracting both reported accuracy radii. Review thresholds in km/h are 25 walking, 95 tram, 125 bus, 150 metro, 400 train, 160 car and 100 ferry. Gaps, fixes worse than 30 m and jumps above 550 km/h break the sequence. Flags have a five-minute cooldown per team and mode. The room retains the latest 100 flags. Speed cannot identify a vehicle or prove a violation. No automatic penalties apply.
 
 ## Team cards
 
-Set `spin_price` and `draw_price` in a preset or room setup (1 to 100000 tokens each, default 5). Only the server chooses cards, with equal probability per eligible entry. All members share the balance, inventory and pending choice. An outstanding offer survives reconnects while the room exists. Only one teammate can claim it.
+Set `spin_price` and `draw_price` in a preset or room setup (1 to 100000 tokens each, default 5). The server chooses the spin category with a 50% chance of a bonus and 50% chance of a curse, then picks uniformly within that category. If just one category is eligible, it gets 100%. Lucky Spin uses the same odds twice. Ordinary draws use equal probabilities per eligible card. All members share the balance, inventory and pending choice. An outstanding offer survives reconnects while the room exists. Only one teammate can claim it.
 
 - Spin awards an Epic or Legendary bonus or immediately curses your team. Lucky Spin costs no extra tokens. It offers two independent spins, so duplicates are possible. Only the chosen outcome applies.
-- Draw gives two distinct choices from Common through Epic bonuses and all ordinary curse rarities. Keep one card. A drawn curse can only target another active team. Roles in the CSV refer to the recipient. Inside Information is used by a runner who chooses an active seeker to watch.
+- Draw gives two distinct choices from Common through Epic bonuses and all ordinary curse rarities. The cards flip face up. Keep one card or choose later from Tokens. A drawn curse can only target another active team. Roles in the CSV refer to the recipient. Inside Information is used by a runner who chooses an active seeker to watch.
 - Curse Shield and Quick Escape arm automatically when acquired. One shield blocks one curse, including a spin curse. Quick Escape adds 50% to the next runner head start. Borrowed Time applies to the current out-of-zone episode. Ghost Mode hides a marker but does not stop GPS or prevent a valid catch.
 - Golden Ticket unlocks all transport modes including car and ferry for 60 minutes. Select each mode in Tokens. Existing standard timers continue.
 

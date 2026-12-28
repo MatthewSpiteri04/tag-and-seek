@@ -18,7 +18,7 @@
   "scoring":{"catch_enabled":true,"catch_points":3,"time_enabled":false},
   "spin_price": 2,
   "draw_price": 2,
-  "ticket_prices": {"bus": 5, "metro": 5, "tram": 5, "train": 10},
+  "ticket_rates": {"bus": 0.15, "metro": 0.15, "tram": 0.15, "train": 0.30},
   "starting_tokens":0,
   "items":[{"kind":"bonus","type_key":"clue","name":"Clue","description":"Offer one hint about a local landmark to the recipient.","cost":2}],
   "challenges":[{"type_key":"sign","name":"Street signs","description":"Name the street and attach a photo of its sign.","reward":2}]

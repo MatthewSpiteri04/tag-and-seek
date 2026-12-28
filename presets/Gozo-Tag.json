@@ -5,7 +5,7 @@
   "public_logs": false,
   "spin_price": 3,
   "draw_price": 3,
-  "ticket_prices": {"bus": 5, "metro": 5, "tram": 5, "train": 10},
+  "ticket_rates": {"bus": 0.15, "metro": 0.15, "tram": 0.15, "train": 0.30},
   "starting_tokens": 3,
   "active_count": 1,
   "seeker_count": 1,
