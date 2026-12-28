@@ -895,6 +895,82 @@ class GameTests(unittest.TestCase):
         self.time += 1200000
         self.assertTrue(self.state(1)["teams"][1]["members"][0]["offline"])
 
+    def test_motion_status_and_transport_outage(self):
+        self.setup_room(starting_tokens=10)
+        self.start()
+        self.live()
+        self.time += 15000
+        self.send(1)
+        self.assertEqual(self.state(2)["teams"][1]["travel"], dict(state="stationary", mode="walk"))
+        self.assertNotIn("travel", self.state(0)["teams"][1])
+        self.ticket("bus", "buy")
+        self.ticket("bus", "activate")
+        self.time += 1000
+        self.send(1)
+        self.time += 15000
+        self.send(1, 40.721)
+        self.assertEqual(self.state(1)["teams"][1]["travel"], dict(state="moving", mode="bus"))
+        self.time += 15000
+        self.send(1, 40.721)
+        self.assertEqual(self.state(2)["teams"][1]["travel"], dict(state="stationary", mode="bus"))
+        self.time += 610000
+        s = self.state(2)
+        self.assertEqual(s["teams"][1]["travel"]["state"], "signal_lost")
+        self.assertFalse(s["teams"][1]["members"][0]["offline"])
+        self.assertEqual(s["transit_positions"][0]["index"], 1)
+        self.assertFalse(s["runner_positions"])
+        self.send(1, 41.1)
+        self.assertFalse(self.state(2)["transit_positions"])
+        self.assertEqual(self.state(1)["teams"][1]["travel"]["state"], "checking")
+        self.assertFalse(self.state(0)["economy"]["movement_flags"])
+        self.grant(1, "Ghost Mode")
+        self.play_card(1, "Ghost Mode")
+        self.assertNotIn("travel", self.state(2)["teams"][1])
+
+    def test_empty_card_pools_do_not_charge(self):
+        catalog = self.client.get("/health?catalog=true").json()["cards"]
+        self.assertEqual(len(catalog), len(cards.DECK))
+        self.assertEqual(self.client.post("/rooms", json=self.payload(
+            disabled_cards=["invalid"])).status_code, 400)
+        self.setup_room(starting_tokens=10, disabled_cards=list(cards.DECK))
+        self.start()
+        self.live()
+        for method in ("spin", "draw"):
+            self.assertEqual(self.post(1, "/cards/draw", dict(method=method)).status_code, 409)
+        eco = self.state(1)["economy"]
+        self.assertEqual((eco["tokens"], eco["spin_count"], eco["draw_count"]), (10, 0, 0))
+        self.grant(1, "Ghost Mode")
+        self.play_card(1, "Ghost Mode", status=409)
+        self.grant(1, "Inflation II")
+        self.play_card(1, "Inflation II", 2, 409)
+
+    def test_draw_pairs_and_dependent_cards(self):
+        allowed = {"Golden Ticket", "Inflation I", "Herculean Task"}
+        self.setup_room(starting_tokens=20, disabled_cards=list(set(cards.DECK) - allowed))
+        self.start()
+        self.live()
+        eco = self.state(1)["economy"]
+        self.assertEqual(eco["draw_count"], 2)
+        self.assertEqual(eco["spin_bonus_percent"], 50)
+        result = self.post(1, "/cards/draw", dict(method="draw")).json()
+        self.assertEqual({c["name"] for c in result["economy"]["offer"]["cards"]},
+                         {"Golden Ticket", "Inflation I"})
+
+    def test_single_category_pools(self):
+        for allowed, chance in [
+            ({"Inflation I", "Inflation II", "Lucky Spin"}, 0),
+            ({"Golden Ticket", "Radar Pulse"}, 100),
+        ]:
+            self.setup_room(starting_tokens=20, disabled_cards=list(set(cards.DECK) - allowed))
+            self.start()
+            self.live()
+            self.assertEqual(self.state(1)["economy"]["spin_bonus_percent"], chance)
+            spin = self.post(1, "/cards/draw", dict(method="spin"))
+            self.assertEqual(spin.status_code, 200 if chance else 409)
+            result = self.post(1, "/cards/draw", dict(method="draw")).json()["economy"]
+            self.assertEqual(result["tokens"], 10 if chance else 15)
+            self.assertEqual({c["name"] for c in result["offer"]["cards"]}, allowed - {"Lucky Spin"})
+
     def test_tag_finish_radius(self):
         self.setup_room()
         self.start()

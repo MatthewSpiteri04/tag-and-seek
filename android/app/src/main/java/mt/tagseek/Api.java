@@ -12,13 +12,18 @@ final class Api {
           + " check your internet connection.";
 
   static void requireV5(String base) throws Exception {
-    JSONObject health = call(base, "GET", "/health", null, null);
+    checkHealth(base, false);
+  }
+
+  static JSONObject checkHealth(String base, boolean catalog) throws Exception {
+    JSONObject health = call(base, "GET", catalog ? "/health?catalog=true" : "/health", null, null);
     if (health.optInt("version") != 5)
       throw new Failure(
           409,
           health.optInt("version") > 5
               ? "Install the latest Tag & Seek APK to play."
               : "The server needs the v5 backend update.");
+    return health;
   }
 
   static class Failure extends Exception {

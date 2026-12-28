@@ -173,6 +173,7 @@ class CreateRoom(ConfigModel):
     share_destinations: bool = False
     zone: ZoneConfig | None = None
     scoring: ScoreConfig = Field(default_factory=ScoreConfig)
+    disabled_cards: set[str] = Field(default_factory=set)
     spin_price: int = Field(default=5, ge=1, le=100000)
     draw_price: int = Field(default=5, ge=1, le=100000)
     # Legacy presets use a flat price for a 30-minute ticket.
@@ -339,7 +340,9 @@ def monitor(r, current, leaving=None):
             if m is leaving:
                 reason = "left the game"
             elif current - m["last"] >= 600000:
-                if transport(t, current) == "metro":
+                if transport(t, current) != "walk":
+                    # Active travel can pass through tunnels or network dead zones.
+                    m["away"] = None
                     continue
                 if not m["offline"]:
                     m.update(offline=True, fix=None, away=None)
@@ -374,6 +377,7 @@ def monitor(r, current, leaving=None):
             if remaining:
                 for m in remaining:
                     m["away"] = None
+                t["motion"] = None
                 t["position"] = t["last_position"] = remaining[0]["fix"]
                 t["outside_since"] = None
                 event(r, f"{remaining[0]['name']} now leads {t['name']}.")
@@ -467,6 +471,7 @@ def score(r, t, current):
 
 def set_role(r, index, role, current, protected_until=0):
     t = r["teams"][index]
+    t["motion"] = None
     if role == "runner" and t["inventory"].get("Quick Escape"):
         cards.consume(t, "Quick Escape")
         protected_until = min(r["ends_at"], current + r["head_start_seconds"] * 1500)
@@ -820,6 +825,18 @@ def transport(t, current):
     return "walk"
 
 
+def travel_status(t, current):
+    mode = transport(t, current)
+    p = t["position"]
+    sample = t["motion"]
+    if not fresh(t, current):
+        state = "offline" if all(m["offline"] for m in live(t)) else "signal_lost"
+        return dict(state=state, mode=mode, last_at=p["captured_at"] if p else None)
+    if not sample or sample["key"][1] != mode or current - sample["fix"]["captured_at"] > 35000:
+        return dict(state="checking", mode=mode)
+    return dict(state=sample["state"], mode=mode)
+
+
 def check_motion(r, me, member, current):
     t = r["teams"][me]
     fix = member["fix"]
@@ -830,18 +847,30 @@ def check_motion(r, me, member, current):
     key = (member["id"], mode, fix["role_epoch"])
     sample = t["motion"]
     if not sample or sample["key"] != key:
-        t["motion"] = dict(key=key, fix=fix, speeds=[])
+        t["motion"] = dict(key=key, fix=fix, speeds=[], state="checking")
         return
     old = sample["fix"]
     elapsed = (fix["captured_at"] - old["captured_at"]) / 1000
+    if elapsed > 35 or current - old["updated_at"] > 35000:
+        t["motion"] = dict(key=key, fix=fix, speeds=[], state="checking")
+        return
     if elapsed < 15:
         return
     sample["fix"] = fix
     speeds = sample["speeds"]
     metres = distance(old["lat"], old["lon"], fix["lat"], fix["lon"])
     speed = (metres - old["accuracy"] - fix["accuracy"]) * 3.6 / elapsed
-    # Ignore long gaps (including tunnels) and implausible GPS jumps.
-    if elapsed > 35 or speed <= SPEED_LIMITS[mode] or speed > 550:
+    # Motion and ticket validity are independent: a bus can be stopped.
+    uncertainty = max(old["accuracy"], fix["accuracy"])
+    if speed > 550:
+        sample["state"] = "checking"
+    elif metres >= max(12, uncertainty * 1.5):
+        sample["state"] = "moving"
+    elif uncertainty <= 15 and metres <= max(6, uncertainty):
+        sample["state"] = "stationary"
+    else:
+        sample["state"] = "checking"
+    if speed <= SPEED_LIMITS[mode] or speed > 550:
         speeds.clear()
         return
     speeds.append(speed)
@@ -855,7 +884,8 @@ def check_motion(r, me, member, current):
     label = "walking / no ticket selected" if mode == "walk" else mode + " ticket"
     text = (f"{t['name']} ({label}): sustained movement of at least "
             f"{minimum} km/h over 45+ seconds. Check transport selection.")
-    r["movement_flags"].append(dict(team=me, time=current, text=text))
+    r["movement_flags"].append(dict(team=me, time=current, text=text,
+                                    mode=mode, minimum_kmh=minimum))
     r["movement_flags"] = r["movement_flags"][-100:]
 
 
@@ -1012,6 +1042,7 @@ def view(r, me, member):
         seeker_nearby=False,
         runner_positions=[],
         metro_positions=[],
+        transit_positions=[],
         seeker_positions=[],
         revealed_positions=[],
         pending_catch=None,
@@ -1049,11 +1080,14 @@ def view(r, me, member):
                     p and p["role_epoch"] == t["epoch"]
                     and p["updated_at"] >= t["protected_until"]
                     and current >= t["protected_until"]
-                    and transport(t, current) == "metro"
+                    and p["updated_at"] >= t["timers"].get("Ghost Mode", 0)
+                    and transport(t, current) != "walk"
                 ):
-                    result["metro_positions"].append(dict(
+                    mode = transport(t, current)
+                    field = "metro_positions" if mode == "metro" else "transit_positions"
+                    result[field].append(dict(
                         public_position(p), index=i, colour=t["colour"], name=t["name"],
-                        transport="metro (last known)",
+                        transport=mode + " (last known)",
                     ))
             if r["seekers_visible"]:
                 for i in indices(r, "seeker"):
@@ -1107,6 +1141,7 @@ def view(r, me, member):
         if cards.effect(own, "Signal Lost"):
             result["runner_positions"] = []
             result["metro_positions"] = []
+            result["transit_positions"] = []
             result["card_positions"] = [p for p in result["card_positions"] if p["same_role"]]
         if own["role"] == "seeker" and r["mode"] == "hide":
             visible_hiders = {p["index"] for p in result["revealed_positions"]}
@@ -1116,9 +1151,18 @@ def view(r, me, member):
                     result["revealed_positions"].append(dict(
                         public_position(t["position"]), index=i, colour=t["colour"], name=t["name"]
                     ))
-    for field in ("runner_positions", "revealed_positions", "seeker_positions"):
-        for point in result[field]:
-            point["transport"] = transport(r["teams"][point["index"]], current)
+    # Never use the scoreboard to disclose movement hidden by map rules.
+    if r["phase"] == "playing" and not member["out"] and own["role"] in cards.ACTIVE:
+        team_data[me]["travel"] = travel_status(own, current)
+        if result["own_position"]:
+            result["own_position"]["travel"] = team_data[me]["travel"]
+        for field in ("runner_positions", "revealed_positions", "seeker_positions",
+                      "metro_positions", "transit_positions", "card_positions"):
+            for point in result[field]:
+                i = point["index"]
+                status = travel_status(r["teams"][i], current)
+                team_data[i]["travel"] = point["travel"] = status
+                point.setdefault("transport", status["mode"])
     return result
 
 
@@ -1151,8 +1195,11 @@ def validate_photo(encoded):
 
 
 @app.get("/health")
-def health():
-    return {"ok": True, "game": "Tag & Seek", "version": 5, "release": "0.1.0"}
+def health(catalog: bool = False):
+    result = {"ok": True, "game": "Tag & Seek", "version": 5, "release": "0.1.0"}
+    if catalog:
+        result["cards"] = list(cards.DECK.values())
+    return result
 
 
 @app.get("/")
@@ -1167,6 +1214,8 @@ def create(data: CreateRoom):
         prune_expired(current)
         if len(ROOMS) >= 200:
             fail(503, "Server full; try again later.")
+        if data.disabled_cards.difference(cards.DECK):
+            fail(400, "Unknown name in disabled_cards. Check the card catalogue.")
         if data.ticket_rates is not None and "ticket_prices" in data.model_fields_set:
             fail(400, "Choose either per-minute rates or legacy flat prices.")
         rates = None if data.ticket_rates is None else {
@@ -1275,6 +1324,7 @@ def create(data: CreateRoom):
         r = dict(
             ticket_prices=data.ticket_prices.model_dump(),
             rate_hundredths=rates,
+            disabled_cards=data.disabled_cards,
             movement_flags=[],
             public_logs=data.public_logs,
             logs=[],

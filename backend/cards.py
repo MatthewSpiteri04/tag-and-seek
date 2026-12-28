@@ -45,6 +45,8 @@ DECK = load_cards(Path(__file__).with_name("cards.csv"))
 
 
 def eligible(room, index, card):
+    if card["name"] in room["disabled_cards"]:
+        return False
     role = room["teams"][index]["role"]
     return role in ACTIVE and card[room["mode"]] in {"any", role}
 
@@ -54,8 +56,18 @@ def tasks(room, index):
 
 
 def valid_recipient(room, index, card):
-    return eligible(room, index, card) and (
-        card["name"] != "Herculean Task" or bool(tasks(room, index)))
+    if not eligible(room, index, card):
+        return False
+    if card["name"] == "Herculean Task":
+        return bool(tasks(room, index))
+    if card["name"] == "Trojan Horse":
+        return any(c["kind"] == "curse" and c["name"] != "Trojan Horse"
+                   and valid_recipient(room, index, c) for c in DECK.values())
+    if card["name"] == "Lucky Spin":
+        return any(c["kind"] == "bonus" and c["name"] != "Lucky Spin"
+                   and c["rarity"] in {"epic", "legendary"} and eligible(room, index, c)
+                   for c in DECK.values())
+    return True
 
 
 def targets(room, me, card):
@@ -64,7 +76,7 @@ def targets(room, me, card):
     if card["kind"] == "curse":
         return [i for i in range(len(room["teams"]))
                 if i != me and valid_recipient(room, i, card)]
-    if not eligible(room, me, card) or card["kind"] != "bonus":
+    if card["kind"] != "bonus" or not valid_recipient(room, me, card):
         return []
     if card["name"] == "Inside Information":
         return [i for i, t in enumerate(room["teams"]) if t["role"] == "seeker"]
@@ -74,7 +86,7 @@ def targets(room, me, card):
 def pool(room, me, spin):
     result = []
     for c in DECK.values():
-        if c["kind"] == "task curse":
+        if c["kind"] == "task curse" or c["name"] in room["disabled_cards"]:
             continue
         if c["kind"] == "bonus":
             if spin and c["rarity"] not in {"epic", "legendary"}:
@@ -83,6 +95,8 @@ def pool(room, me, spin):
                 continue
         if (valid_recipient(room, me, c) if spin else targets(room, me, c)):
             result.append(c)
+    if spin and not any(c["kind"] == "bonus" for c in result):
+        return []
     return result
 
 
@@ -252,6 +266,8 @@ def offer(room, me, method, current):
     else:
         if method == "draw":
             choices.remove(first)
+            # Give a real choice between helping your team and targeting another.
+            choices = [c for c in choices if c["kind"] != first["kind"]] or choices
         second = secrets.choice(choices) if method == "draw" else spin_pick(choices)
         t["offer"] = dict(id=secrets.token_hex(12), method=method, cards=[first, second])
     if method == "spin":
@@ -275,6 +291,7 @@ def pick(room, me, offer_id, slot, current):
     # Inventory cards can wait for a future role. A spin curse acts immediately.
     if spin:
         require(valid_recipient(room, me, card), "Your role changed. Refresh the offer.")
+    require(card["name"] not in room["disabled_cards"], "Card disabled.")
     award(room, me, card, spin, current)
     t["offer"] = None
 
@@ -321,8 +338,11 @@ def summary(room, me, current):
     if pending and pending["method"] == "lucky":
         pending = dict(pending, cards=[hidden_result(c) for c in pending["cards"]])
     spins = pool(room, me, True) if t["role"] in ACTIVE else []
+    draws = pool(room, me, False) if t["role"] in ACTIVE else []
     groups = spin_groups(spins)
     return dict(
+        draw_count=len(draws),
+        draw_bonuses=sum(c["kind"] == "bonus" for c in draws),
         spin_bonus_percent=100 // len(groups) if groups and groups[0][0]["kind"] == "bonus" else 0,
         spin_count=len(spins), spin_curses=sum(c["kind"] == "curse" for c in spins),
         prices=room["prices"], offer=pending,

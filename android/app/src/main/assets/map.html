@@ -6,7 +6,16 @@ L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribu
 let markers={},circles={},zone=null,key='',markerCount=0;
 function safeLabel(label){const el=document.createElement('span');el.textContent=label;return el}
 function marker(tag,pt,label,cls,size){if(!pt){if(markers[tag]){map.removeLayer(markers[tag]);delete markers[tag]}if(circles[tag]){map.removeLayer(circles[tag]);delete circles[tag]}return}const coord=[pt.lat,pt.lon];let content=cls==='goal'?'<div class="goal">⚑</div>':'<div class="dot '+cls+'"></div>';const colours=["FF5279", "5299FF", "46DC88", "FFE358", "AC7BFF", "FF933D", "26F6E2", "FF55D4", "D62C45", "3452FF", "A2EC3D", "FFD0A8", "DCB1FF", "FF7254", "4CC3F6", "FFB7DD", "AC4066", "818AFF", "009F88", "D7B235", "8047B9", "CF6935", "54FFFD", "F5F5FF", "FF9891", "B0DFFF", "BCF7AF", "D2DB71", "A6A1C7", "CEAB91", "6FBDC3", "8992A9"];if(colours[pt.colour])content=content.replace('<div ','<div style="background:#'+colours[pt.colour]+'" ');const icon=L.divIcon({className:'marker',html:content,iconSize:[size,size],iconAnchor:[size/2,size/2]});if(!markers[tag]){markers[tag]=L.marker(coord,{icon}).addTo(map).bindTooltip(safeLabel(label),{permanent:true,direction:'top',offset:[0,-size/2]})}else{markers[tag].setLatLng(coord);markers[tag].setTooltipContent(safeLabel(label))}if(pt.accuracy&&pt.accuracy>5){if(!circles[tag])circles[tag]=L.circle(coord,{radius:pt.accuracy,color:cls==='runner'?'#FF68B2':'#36F4E6',fillOpacity:.11,weight:1}).addTo(map);else circles[tag].setLatLng(coord).setRadius(pt.accuracy)}}
-function updateGame(s){marker('own',s.own_position,'Team','you',20);marker('goal',s.destination,'Your finish','goal',25);
+function updateGame(s){
+function travelLabel(p){
+  if(!p) return '';
+  if(s.disconnected) return ' / last known';
+  const t=p.travel;
+  if(!t) return p.transport?' / '+p.transport:'';
+  const state={moving:'Moving',stationary:'Stationary',checking:'Checking',signal_lost:'Last known',offline:'Offline'}[t.state];
+  return ' / '+state+' / '+(t.mode==='walk'?'on foot':t.mode);
+}
+marker('own',s.own_position,'Team'+travelLabel(s.own_position),'you',20);marker('goal',s.destination,'Your finish','goal',25);
 const active=new Set();
 for(const goal of (s.other_destinations||[])){
   const id='finish-'+goal.index;
@@ -14,10 +23,10 @@ for(const goal of (s.other_destinations||[])){
   marker(id,goal,goal.name+' - '+goal.destination,'goal',25);
 }
 const highlighted=new Set((s.card_positions||[]).map(p=>p.index));
-for(const [field,cls,size] of [['runner_positions','runner',24],['metro_positions','metro',20],['seeker_positions','seeker',20],['revealed_positions','revealed',24]]){for(const p of (s[field]||[])){if(highlighted.has(p.index))continue;const key=cls+'-'+p.index;active.add(key);marker(key,p,p.name+(p.transport?' / '+p.transport:'')+(cls==='revealed'?' (revealed)':''),cls,size)}}for(const p of (s.card_positions||[])){
+for(const [field,cls,size] of [['runner_positions','runner',24],['metro_positions','metro',20],['transit_positions','metro',20],['seeker_positions','seeker',20],['revealed_positions','revealed',24]]){for(const p of (s[field]||[])){if(highlighted.has(p.index))continue;const key=cls+'-'+p.index;active.add(key);marker(key,p,p.name+travelLabel(p)+(cls==='revealed'?' (revealed)':''),cls,size)}}for(const p of (s.card_positions||[])){
   const id='card-'+p.index+'-'+p.same_role+'-'+p.radar;
   active.add(id);
-  marker(id,p,p.name+(p.radar?' / Radar':' / Inside information'),p.radar?(p.same_role?'ally':'opponent'):'intel',30);
+  marker(id,p,p.name+travelLabel(p)+(p.radar?' / Radar':' / Inside information'),p.radar?(p.same_role?'ally':'opponent'):'intel',30);
   markers[id].setZIndexOffset(1000);
 }
 for(const key of Object.keys(markers)){if(/^(card|runner|metro|seeker|revealed|finish)-/.test(key)&&!active.has(key))marker(key,null,'','runner',24)}if(s.zone){const z=s.zone,p=[z.lat,z.lon];if(!zone){zone=L.circle(p,{radius:z.radius_m,color:'#287bce',fillColor:'#3ca5f2',fillOpacity:.25,weight:3,dashArray:'8 5',interactive:false}).addTo(map);zone.bringToBack()}else zone.setLatLng(p).setRadius(z.radius_m)}else if(zone){map.removeLayer(zone);zone=null}let k=s.phase+':'+s.mode;const count=Object.keys(markers).length+(zone?1:0);if(k!==key||count>markerCount){key=k;fitGame()}markerCount=count}
