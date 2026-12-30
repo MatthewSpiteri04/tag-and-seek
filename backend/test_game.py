@@ -660,6 +660,7 @@ class GameTests(unittest.TestCase):
         with patch("cards.spin_pick", return_value=cards.DECK["Cleanse"]), patch("cards.secrets.choice", side_effect=choose):
             response = self.post(1, "/cards/draw", dict(method="spin")).json()
         self.assertNotIn("Trojan Horse", str(response))
+        self.assertIn("your bonus concealed Locked Wallet curse.", response["economy"]["messages"][-1]["description"])
         self.assertTrue(response["economy"]["restrictions"]["wallet"])
         self.assertIsNone(cards.effect(main.ROOMS[self.code]["teams"][1], "Trojan Horse"))
         self.play_card(1, "Cleanse")
@@ -673,20 +674,24 @@ class GameTests(unittest.TestCase):
         self.time += 15000
         self.send(1, 40.7205)
         self.assertFalse(self.state(1)["economy"]["movement_flags"])
-        body = dict(action="start", uid=eco["curses"][0]["id"])
-        self.assertEqual(self.post(1, "/cards/curse", body).status_code, 200)
+        self.assertEqual(eco["messages"][-1]["freeze_id"], eco["curses"][0]["id"])
+        body = dict(action="start", uid=eco["messages"][-1]["freeze_id"])
+        first = self.post(1, "/cards/curse", body).json()["economy"]["curses"][0]
+        self.assertEqual(first["until"], self.time + 300000)
         self.time += 45000
+        again = self.post(1, "/cards/curse", body).json()["economy"]["curses"][0]
+        self.assertEqual(again["until"], first["until"])
         self.send(1)
         self.assertFalse(self.state(1)["economy"]["movement_flags"])
         self.time += 15000
         self.send(1, 40.7205)
-        flags = self.state(1)["economy"]["movement_flags"]
+        flags = self.state(0)["economy"]["movement_flags"]
         self.assertTrue(flags[-1]["frozen"])
-        self.assertEqual(self.state(0)["economy"]["movement_flags"], flags)
+        self.assertFalse(self.state(1)["economy"]["movement_flags"])
         self.assertFalse(self.state(2)["economy"]["movement_flags"])
         self.time += 15000
         self.send(1)
-        self.assertEqual(self.state(1)["economy"]["movement_flags"], flags)
+        self.assertEqual(self.state(0)["economy"]["movement_flags"], flags)
 
     def test_hand_limit_and_lucky_slot(self):
         self.setup_room(starting_tokens=50)
@@ -695,9 +700,17 @@ class GameTests(unittest.TestCase):
         team = main.ROOMS[self.code]["teams"][1]
         team["inventory"].update({"Radar Pulse": 3, "Inflation I": 1, "Lucky Spin": 1,
                                   "Curse Shield": 2, "Quick Escape": 1})
-        for method in ("spin", "draw"):
-            self.assertEqual(self.post(1, "/cards/draw", dict(method=method)).status_code, 409)
-        self.assertEqual(team["tokens"], 50)
+        with patch("cards.spin_pick", return_value=cards.DECK["Golden Ticket"]):
+            pending = self.post(1, "/cards/draw", dict(method="spin")).json()["economy"]["offer"]
+        choice = dict(offer=pending["id"], slot=0)
+        self.assertEqual(self.post(1, "/cards/pick", choice).status_code, 409)
+        self.assertEqual(self.post(1, "/cards/pick", dict(choice, replace="Inflation I")).status_code, 200)
+        self.assertNotIn("Inflation I", team["inventory"])
+        self.assertEqual(self.post(1, "/cards/pick", dict(choice, replace="Radar Pulse")).status_code, 409)
+        pending = self.post(1, "/cards/draw", dict(method="draw")).json()["economy"]["offer"]
+        self.assertEqual(self.post(1, "/cards/pick", dict(offer=pending["id"], slot=1, decline=True)).status_code, 200)
+        self.assertEqual(self.post(1, "/cards/discard", dict(name="Curse Shield")).status_code, 200)
+        self.assertEqual(team["inventory"]["Curse Shield"], 1)
         with patch("cards.spin_pick", return_value=cards.DECK["Golden Ticket"]):
             eco = self.play_card(1, "Lucky Spin")["economy"]
         self.assertEqual(eco["hand_size"], 4)
@@ -746,7 +759,8 @@ class GameTests(unittest.TestCase):
             self.assertEqual(self.post(2, "/cards/curse", body).status_code, 409)
             result = self.post(1, "/cards/curse", body).json()
             self.assertEqual(result["economy"]["curses"][0]["until"], self.time + minutes * 60000)
-            self.assertEqual(self.post(1, "/cards/curse", body).status_code, 409)
+            repeated = self.post(1, "/cards/curse", body).json()
+            self.assertEqual(repeated["economy"]["curses"][0]["until"], self.time + minutes * 60000)
             self.time += minutes * 60000
             self.assertFalse(self.state(1)["economy"]["curses"])
 
@@ -934,7 +948,7 @@ class GameTests(unittest.TestCase):
             for i in range(4):
                 self.time += 15000
                 self.send(1, 40.7 + i * step)
-            return self.state(1)["economy"]["movement_flags"]
+            return self.state(0)["economy"]["movement_flags"]
 
         self.assertEqual(len(travel(.002)), 1)
         self.assertEqual(len(self.state(0)["economy"]["movement_flags"]), 1)

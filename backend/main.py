@@ -214,7 +214,13 @@ class Draw(ConfigModel):
     method: Literal["spin", "draw"]
 
 
+class Discard(ConfigModel):
+    name: str
+
+
 class Pick(ConfigModel):
+    replace: str | None = None
+    decline: bool = False
     offer: str
     slot: int = Field(ge=0, le=1)
 
@@ -922,7 +928,7 @@ def economy_view(r, me, current, host):
         "ticket_minutes": TICKET_MS // 60000,
         "tickets": own["tickets"],
         "transport": transport(own, current),
-        "movement_flags": [f for f in r["movement_flags"] if host or f["team"] == me],
+        "movement_flags": r["movement_flags"] if host else [],
         **cards.summary(r, me, current),
         "challenges": r["challenges"],
         "challenge_claims": claims,
@@ -1749,7 +1755,18 @@ def pick(code: str, data: Pick, authorization: AUTH = None):
         me, member = authenticate(r, authorization)
         economy_player(r, me)
         check_member(member)
-        cards.pick(r, me, data.offer, data.slot, now())
+        cards.pick(r, me, data.offer, data.slot, now(), data.replace, data.decline)
+        return view(r, me, member)
+
+
+@app.post("/rooms/{code}/cards/discard")
+def discard_card(code: str, data: Discard, authorization: AUTH = None):
+    with LOCK:
+        r = room_for(code)
+        me, member = authenticate(r, authorization)
+        economy_player(r, me)
+        check_member(member)
+        cards.discard(r["teams"][me], data.name)
         return view(r, me, member)
 
 
@@ -1785,7 +1802,7 @@ def resolve_curse(code: str, data: CurseAction, authorization: AUTH = None):
             r["bytes"] += len(image)
             t["curses"].remove(c)
             for i in seekers:
-                cards.record(r, me, i, cards.DECK["Say Cheese"], current, "Photo shared in Tokens")
+                cards.record(r, me, i, cards.DECK["Say Cheese"], current, "Photo shared in Inventory")
         else:
             cards.resolve_active(r, me, data.uid, data.action, current)
         return view(r, me, member)

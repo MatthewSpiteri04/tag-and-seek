@@ -176,7 +176,7 @@ public class GameService extends Service implements LocationListener {
       if (flags != null && flags.length() > 0) {
         JSONObject flag = flags.getJSONObject(flags.length() - 1);
         String key = "movement-notification-" + code;
-        if ((result.optBoolean("host") || flag.optBoolean("frozen"))
+        if (result.optBoolean("host")
             && flag.optLong("time") > session.p.getLong(key, 0)) {
           notifications.notify(24, new Notification.Builder(this, ALERTS)
               .setSmallIcon(android.R.drawable.ic_dialog_info)

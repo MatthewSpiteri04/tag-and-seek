@@ -181,7 +181,9 @@ def resolve_active(room, me, uid, action, current):
     c = next((c for c in t["curses"] if c["id"] == uid), None)
     require(c, "This curse is no longer active.")
     if action == "start":
-        require(c["name"] in FROZEN and not c["until"], "Timer cannot be started.")
+        require(c["name"] in FROZEN, "Timer cannot be started.")
+        if c["until"]:
+            return  # A teammate already acknowledged this instance.
         c["until"] = current + FROZEN[c["name"]] * 60000
         c["started"] = current
         return
@@ -190,10 +192,14 @@ def resolve_active(room, me, uid, action, current):
     record(room, me, me, DECK[c["name"]], current, "Task confirmed complete")
 
 
-def curse(room, me, target, card, current):
+def curse(room, me, target, card, current, *, trojan=False):
     receiver = room["teams"][target]
+    reveal = (f"You have been given a trojan horse, your bonus concealed {card['name']} curse.\n\n"
+              if trojan else "")
     if receiver["inventory"].get("Curse Shield"):
         consume(receiver, "Curse Shield")
+        if reveal:
+            card = dict(card, description=reveal + "Curse Shield blocked the curse.")
         record(room, me, target, hidden_result(card) if me == target else card, current, "Blocked by Curse Shield")
         return
     name = card["name"]
@@ -221,6 +227,10 @@ def curse(room, me, target, card, current):
             card, id=secrets.token_hex(12), until=current + duration * 60000 if duration else 0,
             source=me, since=current,
         ))
+    if reveal:
+        card = dict(card, description=reveal + card["description"])
+    if name in FROZEN:
+        card = dict(card, freeze_id=receiver["curses"][-1]["id"])
     if name == "Trojan Horse" and me == target:
         card = hidden_result(card)
         action = "Spin"
@@ -241,7 +251,7 @@ def trigger_trojan(room, me, current):
                    and c["name"] != "Trojan Horse" and valid_recipient(room, me, c)]
         if choices:
             t["curses"].remove(trap)
-            curse(room, me, me, secrets.choice(choices), current)
+            curse(room, me, me, secrets.choice(choices), current, trojan=True)
 
 
 def award(room, me, card, spin, current):
@@ -298,8 +308,6 @@ def spin_pick(choices):
 def offer(room, me, method, current):
     t = room["teams"][me]
     require(not t["offer"], "Choose your outstanding card first.")
-    # Lucky Spin spends its own slot before the chosen card is awarded.
-    require(method == "lucky" or hand_size(t) < HAND_LIMIT, "Play a card first. Inventory limit: 5.")
     price = 0 if method == "lucky" else room["prices"][method]
     require(not price or not effect(t, "Locked Wallet"), "Locked Wallet prevents spending.")
     require(t["tokens"] >= price, "Not enough tokens.")
@@ -308,7 +316,11 @@ def offer(room, me, method, current):
     first = weighted_pick(choices) if method == "draw" else spin_pick(choices)
     t["tokens"] -= price
     if method == "spin":
-        award(room, me, first, True, current)
+        if first["kind"] == "bonus" and first["name"] not in AUTOMATIC and hand_size(t) >= HAND_LIMIT:
+            t["offer"] = dict(id=secrets.token_hex(12), method="spin", cards=[first])
+            record(room, me, me, first, current, "Won")
+        else:
+            award(room, me, first, True, current)
     else:
         if method == "draw":
             choices.remove(first)
@@ -325,16 +337,30 @@ def offer(room, me, method, current):
         return dict(slices=slices, index=ordered.index(first), outcome=hidden_result(outcome))
 
 
-def pick(room, me, offer_id, slot, current):
+def discard(t, name):
+    require(t["inventory"].get(name), "Card no longer owned.")
+    consume(t, name)
+
+
+def pick(room, me, offer_id, slot, current, replace=None, decline=False):
     t = room["teams"][me]
     pending = t["offer"]
     require(pending and pending["id"] == offer_id, "This offer has already changed.")
+    require(slot < len(pending["cards"]), "Invalid selection.")
+    if decline:
+        require(pending["method"] != "lucky", "Choose a Lucky Spin outcome.")
+        t["offer"] = None
+        return
     card = pending["cards"][slot]
     spin = pending["method"] == "lucky"
     # Inventory cards can wait for a future role. A spin curse acts immediately.
     if spin:
         require(valid_recipient(room, me, card), "Your role changed. Refresh the offer.")
     require(card["name"] not in room["disabled_cards"], "Card disabled.")
+    if replace is not None:
+        require(not spin and replace not in AUTOMATIC and card["name"] not in AUTOMATIC
+                and hand_size(t) == HAND_LIMIT, "Inventory changed. Check your cards.")
+        discard(t, replace)
     award(room, me, card, spin, current)
     t["offer"] = None
 
@@ -380,6 +406,8 @@ def summary(room, me, current):
                 pending["id"] = secrets.token_hex(12)
     if pending and pending["method"] == "lucky":
         pending = dict(pending, cards=[hidden_result(c) for c in pending["cards"]])
+    if pending and pending["method"] != "lucky":
+        pending = dict(pending, cards=[dict(c, automatic=c["name"] in AUTOMATIC) for c in pending["cards"]])
     spins = pool(room, me, True) if t["role"] in ACTIVE else []
     draws = pool(room, me, False) if t["role"] in ACTIVE else []
     groups = spin_groups(spins)
