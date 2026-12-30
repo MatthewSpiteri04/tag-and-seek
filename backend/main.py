@@ -299,7 +299,7 @@ def public_position(p):
 
 
 def event(r, text, parties=None):
-    entry = {"id": secrets.token_hex(8), "text": text, "time": now()}
+    entry = {"id": secrets.token_hex(8), "text": text, "time": now(), "order": cards.notice_order(r)}
     r["logs"].append((parties, entry))
     r["logs"] = r["logs"][-500:]
     if not parties or r["public_logs"]:
@@ -366,8 +366,12 @@ def monitor(r, current, leaving=None):
                     if distance(a["lat"], a["lon"], b["lat"], b["lon"]) > 20:
                         if m["away"] is None:
                             m["away"] = current
+                            m["separation"] = dict(order=cards.notice_order(r), final=False,
+                                                   deadline=current + 300000)
                         elif current - m["away"] > 300000:
                             reason = "more than 20 m from leader for over 5 minutes"
+                        elif current - m["away"] >= 240000 and not m["separation"]["final"]:
+                            m["separation"].update(order=cards.notice_order(r), final=True)
                     else:
                         m["away"] = None
                 else:
@@ -1018,8 +1022,11 @@ def view(r, me, member):
     result = dict(
         player=member["name"],
         away_since=member["away"],
+        separation_warning=(member["separation"] if member["away"] is not None
+                            and r["phase"] == "playing" and own["role"] in cards.ACTIVE else None),
         last_gps=member["last"],
         alerts=r["alerts"],
+        notice_order=r.get("notice_order", 0),
         logs=visible,
         public_logs=r["public_logs"],
         latest_update=r["updates"][-1] if r["updates"] else None,
@@ -1153,9 +1160,8 @@ def view(r, me, member):
     for p in r["pending"].values():
         summary = {k: p[k] for k in ("id", "submitted_by", "target", "expires_at")}
         summary.update(
-            can_vote=not member["out"] and member["id"] not in p["votes"],
-            votes=len(p["votes"]),
-            total_votes=sum(len(live(t)) for t in r["teams"]),
+            can_vote=not member["out"] and me != p["submitted_by"],
+            order=p["order"], votes=0, total_votes=1,
         )
         result["review_claims"].append(summary)
         if me in (p["submitted_by"], p["target"]):
@@ -1443,6 +1449,12 @@ def join(code: str, data: JoinRoom):
 
 @app.get("/rooms/{code}/state")
 def state(code: str, authorization: AUTH = None):
+    """Return the signed-in player's game state.
+
+    separation_warning is null or a private warning with order, final and deadline
+    (Unix milliseconds). The final warning replaces the first after four minutes
+    beyond 20 m. Clear both when the field is null. Use order to queue notices.
+    """
     with LOCK:
         r = room_for(code)
         return view(r, *authenticate(r, authorization))
@@ -1619,11 +1631,11 @@ def catch(code: str, data: PhotoCatch, authorization: AUTH = None):
             expires_at=current + PHOTO_TIMEOUT_MS,
             photo=image,
             record=entry,
-            votes={member["id"]: True},
+            order=cards.notice_order(r),
         )
         event(
             r,
-            f"{seeker['name']} submitted a catch for {target['name']}. All teams may review for five minutes.",
+            f"{seeker['name']} submitted a catch for {target['name']}. First review decides the catch.",
         )
         return view(r, me, member)
 
@@ -1642,6 +1654,7 @@ def catch_photo(code: str, id: str, authorization: AUTH = None):
 
 @app.post("/rooms/{code}/catch/decision")
 def decision(code: str, data: CatchDecision, authorization: AUTH = None):
+    """Apply the first decision from another team. A closed or own-team catch returns HTTP 409."""
     with LOCK:
         r = room_for(code)
         me, member = authenticate(r, authorization)
@@ -1651,8 +1664,8 @@ def decision(code: str, data: CatchDecision, authorization: AUTH = None):
         if r["phase"] not in ("playing", "ending") or not p:
             fail(409, "This catch is no longer pending.")
         check_member(member)
-        if member["id"] in p["votes"]:
-            fail(409, "Your vote has already been counted.")
+        if me == p["submitted_by"]:
+            fail(409, "Your team cannot approve or reject its own catch.")
         if not data.accept:
             resolve(
                 p["record"], "rejected", member["name"] + " / " + r["teams"][me]["name"]
@@ -1660,9 +1673,7 @@ def decision(code: str, data: CatchDecision, authorization: AUTH = None):
             del r["pending"][data.id]
             event(r, f"{r['teams'][me]['name']} rejected the photo catch.")
         else:
-            p["votes"][member["id"]] = True
-            if all(m["id"] in p["votes"] for t in r["teams"] for m in live(t)):
-                accept_claim(r, p, current)
+            accept_claim(r, p, current)
         return view(r, me, member)
 
 

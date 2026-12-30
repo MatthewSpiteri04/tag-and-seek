@@ -107,13 +107,29 @@ class V5(base.unittest.TestCase):
         self.start()
         self.live()
         self.send(4, lat=40.7203)
+        initial = self.state(4)["separation_warning"]
+        self.assertFalse(initial["final"])
+        self.assertEqual(initial["deadline"], self.time + 300000)
+        for player in range(4):
+            self.assertIsNone(self.state(player)["separation_warning"])
         for i in range(15):
             self.time += 20000
             self.send(1)
             self.send(4, lat=40.7203)
+            warning = self.state(4)["separation_warning"]
+            if i < 11:
+                self.assertEqual(warning, initial)
+            elif i == 11:
+                final = warning
+                self.assertTrue(final["final"])
+                self.assertGreater(final["order"], initial["order"])
+                self.assertEqual(final["deadline"], self.time + 60000)
+            else:
+                self.assertEqual(warning, final)
         self.assertEqual(self.state(4)["role"], "runner")
         self.time += 1
         self.assertEqual(self.state(4)["role"], "eliminated")
+        self.assertIsNone(self.state(4)["separation_warning"])
         self.assertEqual(self.state(1)["role"], "runner")
         self.assertIn("Alex", str(self.state(3)["alerts"]))
         self.assertEqual(
@@ -127,9 +143,18 @@ class V5(base.unittest.TestCase):
         self.live()
         self.send(4, lat=40.7203)
         self.assertIsNotNone(self.state(4)["away_since"])
+        initial = self.state(4)["separation_warning"]
         self.time += 1000
         self.send(4)
         self.assertIsNone(self.state(4)["away_since"])
+        self.assertIsNone(self.state(4)["separation_warning"])
+        self.time += 1000
+        self.send(4, lat=40.7203)
+        repeated = self.state(4)["separation_warning"]
+        self.assertGreater(repeated["order"], initial["order"])
+        self.assertFalse(repeated["final"])
+        self.time += 46000
+        self.assertIsNone(self.state(4)["separation_warning"])
 
     def test_missing_and_promotion(self):
         self.setup_room()
@@ -179,15 +204,53 @@ class V5(base.unittest.TestCase):
         self.assertFalse(restored["teams"][0]["members"][0]["offline"])
         self.assertTrue(restored["teams"][0]["members"][0]["ready"])
 
-    def test_veto(self):
-        self.setup_room()
-        self.member(2)
+    def test_submitting_team_cannot_vote(self):
+        for mode in ("tag", "hide"):
+            with self.subTest(mode=mode):
+                self.setup_room(mode)
+                self.member(2)
+                self.start()
+                self.live()
+                key = self.claim(2, 0)
+                for i in (2, 4):
+                    self.assertFalse(self.state(i)["review_claims"][0]["can_vote"])
+                    for accept in (True, False):
+                        self.assertEqual(self.decision(i, key, accept).status_code, 409)
+                for i in (0, 1, 3):
+                    self.assertTrue(self.state(i)["review_claims"][0]["can_vote"])
+                self.assertEqual(self.decision(0, key, False).status_code, 200)
+                self.assertEqual(self.state(4)["pending_count"], 0)
+                self.assertEqual(self.get(0, "/updates/" + key + "/photo").status_code, 200)
+                key = self.claim(2, 0)
+                self.assertEqual(self.decision(3, key).status_code, 200)
+                self.assertEqual(self.state(4)["pending_count"], 0)
+
+    def test_teammates_share_freeze_and_economy(self):
+        self.setup_room(starting_tokens=50, ticket_prices=dict(tram=7))
+        self.member(1)
         self.start()
         self.live()
-        key = self.claim(2, 0)
-        self.assertEqual(self.decision(4, key, False).status_code, 200)
-        self.assertEqual(self.state(0)["pending_count"], 0)
-        self.assertEqual(self.get(0, "/updates/" + key + "/photo").status_code, 200)
+        self.assertEqual(self.post(1, "/shop/ticket", dict(mode="tram", action="buy")).status_code, 200)
+        self.assertEqual(self.state(4)["economy"]["tokens"], 43)
+        self.assertEqual(self.post(4, "/shop/ticket", dict(mode="tram", action="activate")).status_code, 200)
+        self.assertEqual(self.state(1)["economy"]["transport"], "tram")
+        teams = base.main.ROOMS[self.code]["teams"]
+        teams[1]["inventory"]["Golden Ticket"] = 1
+        self.assertEqual(self.post(4, "/cards/use", dict(name="Golden Ticket", target=1)).status_code, 200)
+        self.assertFalse(self.state(1)["economy"]["inventory"])
+        self.assertIn("Golden Ticket", self.state(1)["economy"]["timers"])
+        teams[2]["inventory"]["Frozen I"] = 1
+        self.assertEqual(self.post(2, "/cards/use", dict(name="Frozen I", target=1)).status_code, 200)
+        curse = self.state(1)["economy"]["curses"][0]
+        self.assertEqual(curse, self.state(4)["economy"]["curses"][0])
+        body = dict(uid=curse["id"], action="start")
+        self.assertEqual(self.post(4, "/cards/curse", body).status_code, 200)
+        deadline = self.time + 300000
+        self.time += 10000
+        self.assertEqual(self.post(1, "/cards/curse", body).status_code, 200)
+        for i in (1, 4):
+            self.assertEqual(self.state(i)["economy"]["curses"][0]["until"], deadline)
+        self.assertFalse(self.state(0)["economy"]["curses"])
 
     def test_pdf(self):
         self.setup_room(challenges=[TASK])
@@ -202,8 +265,7 @@ class V5(base.unittest.TestCase):
         )
         self.assertEqual(self.state(0)["latest_update"]["status"], "approved")
         key = self.claim(2, 0)
-        for i in [0, 1, 3]:
-            self.decision(i, key)
+        self.assertEqual(self.decision(0, key).status_code, 200)
         self.time += 1000
         self.send(2, 40.742, -73.99)
         r = self.get(0, "/report.pdf")

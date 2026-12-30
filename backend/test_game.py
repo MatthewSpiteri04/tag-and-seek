@@ -135,10 +135,8 @@ class GameTests(unittest.TestCase):
 
     def confirmed(self, seeker, target):
         id = self.claim(seeker, target)
-        for i in range(self.n):
-            if i != seeker:
-                r = self.decision(i, id)
-                self.assertEqual(r.status_code, 200, r.text)
+        r = self.decision((seeker + 1) % self.n, id)
+        self.assertEqual(r.status_code, 200, r.text)
         return r.json()
 
     def roles(self, s, role):
@@ -189,13 +187,13 @@ class GameTests(unittest.TestCase):
         body = self.payload("hide", scoring=dict(distance_enabled=True))
         self.assertEqual(self.client.post("/rooms", json=body).status_code, 400)
 
-    def test_voting_reject_by_anyone_timeout_and_unanimous(self):
+    def test_first_rejection_and_unanswered_timeout(self):
         self.setup_room()
         self.start()
         self.live()
         id = self.claim(2, 0)
         self.assertEqual(len(self.state(3)["review_claims"]), 1)
-        self.assertEqual(self.state(3)["review_claims"][0]["votes"], 1)
+        self.assertEqual(self.state(3)["review_claims"][0]["votes"], 0)
         self.assertEqual(
             self.client.get(self.path("/catch/" + id + "/photo")).status_code, 401
         )
@@ -214,7 +212,6 @@ class GameTests(unittest.TestCase):
             404,
         )
         id = self.claim(2, 0)
-        self.decision(0, id)
         self.time += 299999
         self.assertEqual(self.state(2)["pending_count"], 1)
         self.time += 1
@@ -223,6 +220,38 @@ class GameTests(unittest.TestCase):
         self.assertEqual(self.points(s, 2), 1)
         self.assertEqual(s["pending_count"], 0)
         self.assertEqual(self.decision(1, id).status_code, 409)
+
+    def test_first_decision_wins_in_both_modes(self):
+        from concurrent.futures import ThreadPoolExecutor
+        for mode in ("tag", "hide"):
+            with self.subTest(mode=mode):
+                self.setup_room(mode)
+                self.start()
+                self.live()
+                key = self.claim(2, 0)
+                self.assertFalse(self.state(2)["review_claims"][0]["can_vote"])
+                self.assertEqual(self.decision(2, key).status_code, 409)
+                with ThreadPoolExecutor(2) as pool:
+                    votes = [pool.submit(self.decision, i, key, accept)
+                             for i, accept in [(1, True), (3, False)]]
+                    approved, rejected = [v.result().status_code for v in votes]
+                self.assertEqual(sorted([approved, rejected]), [200, 409])
+                for i in range(self.n):
+                    self.assertEqual(self.state(i)["review_claims"], [])
+                expected = "approved" if approved == 200 else "rejected"
+                self.assertEqual(self.state(0)["latest_update"]["status"], expected)
+                self.assertEqual(self.decision(0, key).status_code, 409)
+
+    def test_popup_order_for_simultaneous_events(self):
+        self.setup_room()
+        self.start()
+        self.live()
+        self.claim(2, 0)
+        eco = self.cast("Frozen I")
+        self.claim(3, 1)
+        first, second = self.state(1)["review_claims"]
+        self.assertLess(first["order"], eco["messages"][-1]["order"])
+        self.assertLess(eco["messages"][-1]["order"], second["order"])
 
     def test_tag_multiple_runners_and_seekers_visibility(self):
         self.setup_room(seekers_visible=True)
@@ -236,13 +265,11 @@ class GameTests(unittest.TestCase):
         self.assertEqual(self.state(0)["seeker_positions"], [])
         id1 = self.claim(2, 0)
         id2 = self.claim(3, 1)
-        for i in (0, 1, 3):
-            self.decision(i, id1)
+        self.assertEqual(self.decision(0, id1).status_code, 200)
         s = self.state(0)
         self.assertEqual(self.roles(s, "runner"), [1, 2])
         self.assertEqual([p["index"] for p in s["runner_positions"]], [1])
-        for i in (0, 1, 2):
-            self.decision(i, id2)
+        self.assertEqual(self.decision(0, id2).status_code, 200)
         self.assertEqual(self.roles(self.state(0), "runner"), [2, 3])
 
     def test_tag_proximity_stale_epoch_and_win(self):
@@ -1075,8 +1102,7 @@ class GameTests(unittest.TestCase):
         self.send(1, d["lat"], d["lon"])
         self.assertEqual(self.state(0)["phase"], "ending")
         self.assertEqual(self.state(3)["pending_count"], 1)
-        for i in (0, 1, 3):
-            self.assertEqual(self.decision(i, id).status_code, 200)
+        self.assertEqual(self.decision(1, id).status_code, 200)
         s = self.state(0)
         self.assertEqual(s["phase"], "finished")
         self.assertEqual(s["winning_teams"], [1])

@@ -118,8 +118,14 @@ def hand_size(t):
     return sum(count for name, count in t["inventory"].items() if name not in AUTOMATIC)
 
 
+def notice_order(room):
+    # Shared across popup types, including events created in the same millisecond.
+    room["notice_order"] = room.get("notice_order", 0) + 1
+    return room["notice_order"]
+
+
 def record(room, me, target, card, current, action, *, acknowledge=False):
-    msg = dict(card, target=target, at=current, action=action, id=secrets.token_hex(8))
+    msg = dict(card, order=notice_order(room), target=target, at=current, action=action, id=secrets.token_hex(8))
     msg["from"] = me
     msg["acknowledge"] = acknowledge
     room["effects"].append(msg)
@@ -317,15 +323,15 @@ def offer(room, me, method, current):
     t["tokens"] -= price
     if method == "spin":
         if first["kind"] == "bonus" and first["name"] not in AUTOMATIC and hand_size(t) >= HAND_LIMIT:
-            t["offer"] = dict(id=secrets.token_hex(12), method="spin", cards=[first])
             record(room, me, me, first, current, "Won")
+            t["offer"] = dict(id=secrets.token_hex(12), order=notice_order(room), method="spin", cards=[first])
         else:
             award(room, me, first, True, current)
     else:
         if method == "draw":
             choices.remove(first)
         second = weighted_pick(choices) if method == "draw" else spin_pick(choices)
-        t["offer"] = dict(id=secrets.token_hex(12), method=method, cards=[first, second])
+        t["offer"] = dict(id=secrets.token_hex(12), order=notice_order(room), method=method, cards=[first, second])
     if method == "spin":
         outcome = room["effects"][-1]
         if first["kind"] == "bonus":
