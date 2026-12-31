@@ -19,6 +19,7 @@ final class CardWheel extends View {
 
   CardWheel(Context context, JSONObject spin) {
     super(context);
+    paint.setTypeface(getResources().getFont(R.font.game_text));
     slices = spin.optJSONArray("slices");
     sweeps = new float[slices.length()];
     int index = spin.optInt("index");

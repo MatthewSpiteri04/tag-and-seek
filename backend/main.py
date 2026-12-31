@@ -1,4 +1,4 @@
-"""Tag & Seek v5 — scheduled multiplayer games with catch voting and a token economy."""
+"""Pixelbound v5 — scheduled multiplayer games with catch voting and a token economy."""
 
 from __future__ import annotations
 
@@ -67,7 +67,7 @@ async def lifespan(_app):
             await task
 
 
-app = FastAPI(title="Tag & Seek", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="Pixelbound", version="0.1.0", lifespan=lifespan)
 
 
 def random_code():
@@ -1226,7 +1226,7 @@ def validate_photo(encoded):
 
 @app.get("/health")
 def health(catalog: bool = False):
-    result = {"ok": True, "game": "Tag & Seek", "version": 5, "release": "0.1.0"}
+    result = {"ok": True, "game": "Pixelbound", "version": 5, "release": "0.1.0"}
     if catalog:
         result["cards"] = list(cards.DECK.values())
     return result
@@ -1234,7 +1234,7 @@ def health(catalog: bool = False):
 
 @app.get("/")
 def root():
-    return {"name": "Tag & Seek", "health": "/health"}
+    return {"name": "Pixelbound", "health": "/health"}
 
 
 @app.post("/rooms")
@@ -1942,6 +1942,6 @@ def report(code: str, authorization: AUTH = None):
         render(r, teams),
         media_type="application/pdf",
         headers={
-            "Content-Disposition": f'attachment; filename="Tag-Seek-{r["code"]}.pdf"'
+            "Content-Disposition": f'attachment; filename="Pixelbound-{r["code"]}.pdf"'
         },
     )

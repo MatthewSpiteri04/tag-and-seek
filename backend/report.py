@@ -37,7 +37,7 @@ def render(r, teams):
             rightMargin=40,
             topMargin=55,
             bottomMargin=50,
-            title="Tag & Seek | " + r["code"],
+            title="Pixelbound | " + r["code"],
         )
 
         def page(c, d):
@@ -45,7 +45,7 @@ def render(r, teams):
             c.setFillColorRGB(0.19, 0.09, 0.32)
             c.setFont("DejaVuSans-Bold", 10)
             c.drawString(
-                40, 810, "TAG & SEEK     /     " + r["code"] + "     /     GAME RECORD"
+                40, 810, "Pixelbound     /     " + r["code"] + "     /     GAME RECORD"
             )
             c.drawRightString(554, 810, "PAGE  " + str(d.page))
             c.setStrokeColorRGB(0.85, 0.13, 0.48)

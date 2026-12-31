@@ -85,7 +85,8 @@ final class Session {
     synchronized (LOCK) {
       if (!token().equals(expectedToken) || !s.optString("code").equals(code())) return;
       JSONObject prior = state();
-      if (s.optLong("server_time", 0) < prior.optLong("server_time", 0)) return;
+      if (s.optLong("server_time", 0) < prior.optLong("server_time", 0)
+          || s.optLong("notice_order") < prior.optLong("notice_order")) return;
       p.edit()
           .putString("state", cacheState(expectedToken, s))
           .putString("error", "")

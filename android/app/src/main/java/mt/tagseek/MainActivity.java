@@ -28,7 +28,7 @@ public class MainActivity extends Activity {
       TEAL = 0xff36F4E6,
       AMBER = 0xffFF68B2,
       RED = 0xffff9a99;
-  private static final int CAPTURE = 302;
+  private static final int CAPTURE = 302, CHEESE_CAMERA = 303;
   private static final String[] MODES = {"bus", "metro", "tram", "train"};
   private Session session;
   private LinearLayout root, body;
@@ -92,6 +92,8 @@ public class MainActivity extends Activity {
     if (b == null) new File(getCacheDir(), "catch.jpg").delete();
     if (b != null) {
       proofTask = b.getInt("proofTask", -1);
+      cameraCurse = b.getString("cameraCurse", "");
+      cameraRoom = b.getString("cameraRoom", "");
       proofNote = b.getString("proofNote", "");
       proofRoom = b.getString("proofRoom", "");
       captureTarget = b.getInt("captureTarget", -1);
@@ -108,6 +110,8 @@ public class MainActivity extends Activity {
   protected void onSaveInstanceState(Bundle b) {
     super.onSaveInstanceState(b);
     b.putInt("proofTask", proofTask);
+    b.putString("cameraCurse", cameraCurse);
+    b.putString("cameraRoom", cameraRoom);
     b.putString("proofNote", proofNote);
     b.putString("proofRoom", proofRoom);
     b.putInt("captureTarget", captureTarget);
@@ -134,6 +138,7 @@ public class MainActivity extends Activity {
 
   @Override
   protected void onDestroy() {
+    if (cheeseDialog != null) cheeseDialog.dismiss();
     ui.removeCallbacks(ticker);
     net.shutdownNow();
     destroyMap();
@@ -147,7 +152,7 @@ public class MainActivity extends Activity {
   private GradientDrawable bg(int color, int radius, int border) {
     GradientDrawable d = new GradientDrawable();
     d.setColor(color);
-    d.setCornerRadius(dp(radius));
+    d.setCornerRadius(dp(Math.min(radius, 2)));
     if (border != 0) d.setStroke(dp(1), border);
     return d;
   }
@@ -158,7 +163,7 @@ public class MainActivity extends Activity {
     t.setTextSize(size);
     t.setTextColor(color);
     t.setGravity(Gravity.START);
-    if (bold) t.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+    t.setTypeface(getResources().getFont(R.font.game_text), bold ? Typeface.BOLD : Typeface.NORMAL);
     return t;
   }
 
@@ -172,7 +177,7 @@ public class MainActivity extends Activity {
     LinearLayout l = new LinearLayout(this);
     l.setOrientation(LinearLayout.VERTICAL);
     l.setPadding(dp(16), dp(15), dp(16), dp(15));
-    l.setBackground(bg(PANEL, 19, LINE));
+    l.setBackground(new PixelFrame(dp(2), PANEL, LINE, false));
     return l;
   }
 
@@ -182,21 +187,18 @@ public class MainActivity extends Activity {
     setupTabs = null;
     root = new LinearLayout(this);
     root.setOrientation(LinearLayout.VERTICAL);
-    root.setBackground(
-        new GradientDrawable(
-            GradientDrawable.Orientation.TOP_BOTTOM, new int[] {0xff431947, BG, 0xff100E26}));
+    root.setBackgroundColor(BG);
     root.setPadding(dp(18), dp(12), dp(18), 0);
     setContentView(root);
     LinearLayout h = new LinearLayout(this);
     h.setGravity(Gravity.CENTER_VERTICAL);
-    h.addView(text("TAG", 23, AMBER, true));
-    h.addView(text(" & SEEK", 23, TEAL, true));
-    TextView accent = text("●", 20, AMBER, true);
+    h.addView(text("Pixelbound", 23, TEAL, true));
+    TextView accent = text("▪ ▪ ▪", 20, AMBER, true);
     LinearLayout.LayoutParams ap = new LinearLayout.LayoutParams(0, -2, 1);
     accent.setGravity(Gravity.END);
     if ("game".equals(s) || "create".equals(s)) accent.setVisibility(View.INVISIBLE);
     h.addView(accent, ap);
-    add(root, h, 0);
+    if (!"home".equals(s)) add(root, h, 0);
     scroll = new ScrollView(this);
     body = new LinearLayout(this);
     body.setOrientation(LinearLayout.VERTICAL);
@@ -228,6 +230,7 @@ public class MainActivity extends Activity {
     e.setBackground(bg(BG, 10, LINE));
     e.setHint(hint);
     e.setInputType(type);
+    e.setTypeface(getResources().getFont(R.font.game_text));
     e.setText(value);
     add(l, e, 7);
     return e;
@@ -242,10 +245,12 @@ public class MainActivity extends Activity {
     };
     b.setText(s);
     b.setAllCaps(false);
-    b.setTextSize(16);
-    b.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+    b.setTextSize(18);
+    b.setTypeface(getResources().getFont(R.font.game_text), Typeface.BOLD);
     b.setTextColor(primary ? BG : WHITE);
-    b.setBackground(bg(primary ? TEAL : PANEL, 12, primary ? 0 : LINE));
+    b.setStateListAnimator(null);
+    b.setBackground(new PixelFrame(dp(2), primary ? TEAL : 0xff46306f,
+        primary ? 0xffa4fff7 : 0xffab8aea, true));
     b.setMinHeight(dp(52));
     b.setPadding(dp(14), dp(12), dp(14), dp(12));
     b.setOnClickListener(v -> action.run());
@@ -312,20 +317,45 @@ public class MainActivity extends Activity {
   }
 
   private TextView serverStatus;
+  private LinearLayout lobbyMenu, connecting;
   private boolean checkingServer = false, serverReady = false;
   private long nextHealth = 0, healthStarted = 0;
 
   private void home() {
     base("home");
+    serverReady = false;
+    scroll.setFillViewport(true);
+    body.setGravity(Gravity.CENTER_VERTICAL);
     serverInput = Api.DEFAULT_BASE;
     session.saveBase(serverInput);
-    serverStatus = text("Connecting to game server…", 14, AMBER, true);
-    add(body, serverStatus, 14);
-    LinearLayout p = panel();
-    add(body, p, 14);
-    btn(p, "Create a lobby", true, () -> openWhenReady(true));
-    btn(p, "Join a lobby", false, () -> openWhenReady(false));
-    add(body, text("Version 0.1.0", 13, MUTED, false), 18);
+    TextView logo = text("Pixelbound", 52, TEAL, true);
+    logo.setGravity(Gravity.CENTER);
+    logo.setSingleLine();
+    logo.setAutoSizeTextTypeUniformWithConfiguration(20, 52, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
+    logo.setShadowLayer(1, 0, dp(4), 0xff6452bd);
+    add(body, logo, 32);
+    View skyline = new View(this);
+    skyline.setBackgroundResource(R.drawable.skyline);
+    skyline.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+    LinearLayout.LayoutParams skylineParams = new LinearLayout.LayoutParams(-1, dp(104));
+    skylineParams.topMargin = dp(8);
+    body.addView(skyline, skylineParams);
+    lobbyMenu = panel();
+    lobbyMenu.setVisibility(View.GONE);
+    add(body, lobbyMenu, 0);
+    btn(lobbyMenu, "Create a lobby", true, () -> openWhenReady(true));
+    btn(lobbyMenu, "Join a lobby", false, () -> openWhenReady(false));
+    connecting = panel();
+    connecting.setGravity(Gravity.CENTER);
+    connecting.setMinimumHeight(dp(200));
+    add(body, connecting, 0);
+    ProgressBar spinner = new ProgressBar(this);
+    spinner.setIndeterminate(true);
+    connecting.addView(spinner, new LinearLayout.LayoutParams(dp(40), dp(40)));
+    serverStatus = text("Connecting to server…", 17, WHITE, true);
+    serverStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+    serverStatus.setGravity(Gravity.CENTER);
+    add(connecting, serverStatus, 16);
     healthStarted = System.currentTimeMillis();
     nextHealth = 0;
     checkServer();
@@ -344,8 +374,8 @@ public class MainActivity extends Activity {
                   checkingServer = false;
                   serverReady = true;
                   if (screen.equals("home")) {
-                    serverStatus.setText("● Game server connected");
-                    serverStatus.setTextColor(TEAL);
+                    connecting.setVisibility(View.GONE);
+                    lobbyMenu.setVisibility(View.VISIBLE);
                   }
                 });
           } catch (Exception e) {
@@ -354,6 +384,8 @@ public class MainActivity extends Activity {
                   checkingServer = false;
                   serverReady = false;
                   if (screen.equals("home")) {
+                    lobbyMenu.setVisibility(View.GONE);
+                    connecting.setVisibility(View.VISIBLE);
                     String reason =
                         e instanceof Api.Failure && ((Api.Failure) e).status == 409
                             ? e.getMessage()
@@ -423,17 +455,20 @@ public class MainActivity extends Activity {
     label(group, "Starting seeker teams");
     EditText seekers = input(group, "2", "2", InputType.TYPE_CLASS_NUMBER);
     CheckBox manual = new CheckBox(this);
+    manual.setTypeface(getResources().getFont(R.font.game_text));
     manual.setText("Choose starting roles manually");
     manual.setTextColor(WHITE);
     add(group, manual, 14);
     RadioGroup rules = new RadioGroup(this);
     rules.setOrientation(RadioGroup.VERTICAL);
     RadioButton eliminate = new RadioButton(this);
+    eliminate.setTypeface(getResources().getFont(R.font.game_text));
     eliminate.setText("Eliminate caught hiders");
     eliminate.setTextColor(WHITE);
     eliminate.setId(View.generateViewId());
     rules.addView(eliminate);
     RadioButton convert = new RadioButton(this);
+    convert.setTypeface(getResources().getFont(R.font.game_text));
     convert.setText("Convert caught hiders into seekers");
     convert.setTextColor(WHITE);
     convert.setId(View.generateViewId());
@@ -470,6 +505,7 @@ public class MainActivity extends Activity {
 
   private CheckBox check(LinearLayout p, String text, boolean checked) {
     CheckBox c = new CheckBox(this);
+    c.setTypeface(getResources().getFont(R.font.game_text));
     c.setText(text);
     c.setTextColor(WHITE);
     c.setChecked(checked);
@@ -749,6 +785,7 @@ public class MainActivity extends Activity {
         Button tab = new Button(MainActivity.this);
         tabs[i] = tab;
         tab.setText(titles[i]);
+        tab.setTypeface(getResources().getFont(R.font.game_text), Typeface.BOLD);
         tab.setTextSize(13);
         tab.setPadding(0, 0, 0, 0);
         tab.setAllCaps(false);
@@ -1136,7 +1173,7 @@ public class MainActivity extends Activity {
     picker.getSettings().setAllowContentAccess(false);
     picker
         .getSettings()
-        .setUserAgentString("TagSeek/0.1.0 Android (OpenStreetMap interactive viewer)");
+        .setUserAgentString("Pixelbound/0.1.0 Android (OpenStreetMap interactive viewer)");
     picker.addJavascriptInterface(
         new PointPickerBridge(
             (a, b) -> {
@@ -1525,7 +1562,7 @@ public class MainActivity extends Activity {
       map.getSettings().setAllowFileAccess(true);
       map.getSettings().setAllowContentAccess(false);
       map.getSettings()
-          .setUserAgentString("TagSeek/0.1.0 Android (interactive OpenStreetMap viewer)");
+          .setUserAgentString("Pixelbound/0.1.0 Android (interactive OpenStreetMap viewer)");
       map.setWebViewClient(
           new WebViewClient() {
             @Override
@@ -1971,8 +2008,8 @@ public class MainActivity extends Activity {
     JSONArray claims = array(s, "review_claims");
     if (claims.length() > 0) {
       add(aux, text("Pending catches", 20, TEAL, true), 18);
-      add(aux, text("Any rejection cancels a catch. Unanswered votes count as approvals "
-          + "after five minutes.", 14, MUTED, false), 7);
+      add(aux, text("The first approval or rejection from another team decides the catch. No response within five minutes "
+          + "means automatic approval.", 14, MUTED, false), 7);
     }
     for (int i = 0; i < claims.length(); i++) {
       JSONObject p = claims.optJSONObject(i);
@@ -1990,20 +2027,18 @@ public class MainActivity extends Activity {
       add(
           c,
           text(
-              p.optInt("votes")
-                  + "/"
-                  + p.optInt("total_votes")
-                  + " approved · resolves "
+              "Awaiting one review. Auto-approval at "
                   + new java.text.SimpleDateFormat("HH:mm:ss", Locale.getDefault())
                       .format(new java.util.Date(p.optLong("expires_at"))),
               14,
               MUTED,
               false),
           7);
+      boolean vote = p.optBoolean("can_vote") && p.optInt("submitted_by") != s.optInt("team");
       btn(
           c,
-          p.optBoolean("can_vote") ? "View & vote" : "View photo",
-          p.optBoolean("can_vote"),
+          vote ? "View & vote" : "View photo",
+          vote,
           () -> openReview(p));
     }
     add(aux, text("Game evidence", 20, TEAL, true), 18);
@@ -2024,24 +2059,26 @@ public class MainActivity extends Activity {
 
   private void openReview(JSONObject p) {
     String id = p.optString("id"), code = session.code(), token = session.token();
-    CardDialog dialog = new CardDialog("Tag validation", AMBER);
+    if (!pendingReview(session.state(), id)) return;
+    boolean vote = p.optBoolean("can_vote") && p.optInt("submitted_by") != session.state().optInt("team");
+    CardDialog dialog = new CardDialog(vote ? "Catch validation" : "Catch pending", AMBER);
+    reviewDialog = dialog;
+    reviewId = id;
     add(dialog.deck, text(teamName(session.state(), p.optInt("submitted_by"))
         + " reported a catch of " + teamName(session.state(), p.optInt("target")), 18, WHITE, true), 10);
-    Runnable acknowledge = () -> {
-      session.p.edit().putBoolean("shown" + id, true).apply();
-      dialog.dismiss();
-    };
     LinearLayout evidence = new LinearLayout(this);
     evidence.setOrientation(LinearLayout.VERTICAL);
     add(dialog.deck, evidence, 10);
-    boolean vote = p.optBoolean("can_vote");
-    if (vote) {
-      add(dialog.deck, text("Check the photo. One rejection cancels the tag. Unanswered votes "
-          + "count as approvals at " + clock(p.optLong("expires_at")) + ".", 15, WHITE, false), 10);
-    }
-    btn(dialog.deck, vote ? "Acknowledge and review later in Updates" : "I understand", false, acknowledge);
+    String rules = vote ? "Check the photo. The first approval or rejection decides the catch."
+        : "Waiting for a player on another team to review the photo.";
+    add(dialog.deck, text(rules + " Auto-approval at " + clock(p.optLong("expires_at"))
+        + " if nobody responds.", 15, WHITE, false), 10);
+    if (!vote) btn(dialog.deck, "I understand", false, () -> {
+      session.p.edit().putBoolean("shown" + id, true).apply();
+      dialog.dismiss();
+    });
     dialog.show();
-    TextView status = text("Loading photo?", 15, MUTED, false);
+    TextView status = text("Loading photo...", 15, MUTED, false);
     add(evidence, status, 0);
     net.submit(() -> {
       try {
@@ -2051,8 +2088,8 @@ public class MainActivity extends Activity {
         if (image == null) throw new java.io.IOException();
         ui.post(() -> {
           if (!dialog.isShowing() || !code.equals(session.code())) return;
-          if (!array(session.state(), "review_claims").toString().contains(id)) {
-            status.setText("This review has closed.");
+          if (!pendingReview(session.state(), id)) {
+            dialog.dismiss();
             return;
           }
           evidence.removeAllViews();
@@ -2063,12 +2100,20 @@ public class MainActivity extends Activity {
           iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
           add(evidence, iv, 0);
           if (vote) {
-            btn(evidence, "Approve", true, () -> { acknowledge.run(); reviewCatch(id, true); });
-            btn(evidence, "Reject", false, () -> { acknowledge.run(); reviewCatch(id, false); });
+            btn(evidence, "Approve", true, () -> reviewCatch(id, true));
+            btn(evidence, "Reject", false, () -> reviewCatch(id, false));
           }
         });
       } catch (Exception e) {
-        ui.post(() -> status.setText("Photo unavailable. Check Updates to retry if the review is still open."));
+        ui.post(() -> {
+          if (!dialog.isShowing()) return;
+          status.setText("Photo unavailable. Waiting for an updated review.");
+          btn(evidence, "Retry photo", false, () -> {
+            dialog.dismiss();
+            openReview(p);
+          });
+          if (!polling) pollState();
+        });
       }
     });
   }
@@ -2335,7 +2380,7 @@ public class MainActivity extends Activity {
     if (inventory.length() == 0) add(aux, text("No cards held", 14, MUTED, false), 4);
     for (int i = 0; i < inventory.length(); i++) {
       JSONObject card = inventory.optJSONObject(i);
-      LinearLayout p = cardPanel(card);
+      LinearLayout p = card.optString("kind").equals("bonus") ? inventoryBonus(card) : cardPanel(card);
       JSONArray targets = array(card, "targets");
       String name = card.optString("name");
       boolean ready = canPlay && card.optBoolean("ready", true);
@@ -2409,13 +2454,7 @@ public class MainActivity extends Activity {
             .format(new java.util.Date(until)), 15, AMBER, true), 6);
       if (!active) continue;
       if (name.equals("Say Cheese")) {
-        btn(p, "Share photo with seekers", true, () -> {
-          proofTask = -2;
-          proofCurse = id;
-          proofNote = "Only active seekers receive this photo. Keep people and private details out of the frame.";
-          proofRoom = session.code();
-          openDocument(PROOF, "image/*");
-        });
+        add(p, text("Take a new photo now for the seekers.", 15, AMBER, true), 6);
       } else if (curse.optString("kind").equals("task curse")) {
         add(p, text("Herculean Task: disembark at the next safe stop. Complete this task before using transport.",
             14, AMBER, true), 6);
@@ -2486,7 +2525,7 @@ public class MainActivity extends Activity {
             .setNegativeButton("Cancel", null).show();
       });
       if (!android.animation.ValueAnimator.areAnimatorsEnabled()) continue;
-      TextView back = text("TAG  &  SEEK", 20, TEAL, true);
+      TextView back = text("Pixelbound", 20, TEAL, true);
       back.setGravity(Gravity.CENTER);
       back.setLetterSpacing(0.14f);
       back.setBackground(bg(0xff402360, 19, TEAL));
@@ -2511,6 +2550,55 @@ public class MainActivity extends Activity {
     }
     if (full && !lucky) btn(deck, "Pass without refund", false, () -> chooseCard(offer, 0, null, true));
     dialog.show();
+  }
+
+  private int bonusArt(String name) {
+    switch (name) {
+      case "Cleanse": return R.drawable.cleanse;
+      case "Golden Ticket": return R.drawable.golden_ticket;
+      case "Radar Pulse": return R.drawable.radar_pulse;
+      default: return 0;
+    }
+  }
+
+  private ImageView bonusIcon(int art, int size) {
+    ImageView icon = new ImageView(this);
+    BitmapFactory.Options options = new BitmapFactory.Options();
+    options.inSampleSize = size <= 64 ? 4 : 2;
+    icon.setImageBitmap(BitmapFactory.decodeResource(getResources(), art, options));
+    icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+    LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(size), dp(size));
+    params.gravity = Gravity.CENTER;
+    icon.setLayoutParams(params);
+    return icon;
+  }
+
+  private LinearLayout inventoryBonus(JSONObject card) {
+    String name = card.optString("name");
+    int art = bonusArt(name);
+    LinearLayout p = panel();
+    add(aux, p, 8);
+    LinearLayout header = new LinearLayout(this);
+    header.setGravity(Gravity.CENTER_VERTICAL);
+    if (art != 0) header.addView(bonusIcon(art, 64));
+    LinearLayout labels = new LinearLayout(this);
+    labels.setOrientation(LinearLayout.VERTICAL);
+    if (art != 0) labels.setPadding(dp(12), 0, 0, 0);
+    add(labels, text(name + " ×" + card.optInt("quantity", 1), 18, WHITE, true), 0);
+    add(labels, text(card.optString("rarity").toUpperCase(Locale.ROOT) + " / BONUS", 13, TEAL, true), 3);
+    add(labels, text("Tap for details", 14, MUTED, false), 3);
+    header.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
+    add(p, header, 0);
+    p.setFocusable(true);
+    p.setOnClickListener(v -> {
+      CardDialog details = new CardDialog(name, TEAL);
+      details.setCancelable(true);
+      if (art != 0) details.deck.addView(bonusIcon(art, 148));
+      add(details.deck, text(card.optString("description"), 17, WHITE, false), 12);
+      btn(details.deck, "Close", false, details::dismiss);
+      details.show();
+    });
+    return p;
   }
 
   private LinearLayout cardPanel(JSONObject card) {
@@ -2709,7 +2797,7 @@ public class MainActivity extends Activity {
           new Intent(Intent.ACTION_CREATE_DOCUMENT)
               .setType("application/pdf")
               .addCategory(Intent.CATEGORY_OPENABLE)
-              .putExtra(Intent.EXTRA_TITLE, "Tag-Seek-" + session.code() + ".pdf"),
+              .putExtra(Intent.EXTRA_TITLE, "Pixelbound-" + session.code() + ".pdf"),
           PDF);
     } catch (Exception e) {
       error("No file picker installed.");
@@ -2761,7 +2849,6 @@ public class MainActivity extends Activity {
                 .show());
   }
 
-  private String proofCurse = "";
   private int proofTask = -1;
   private String proofNote = "", proofRoom = "";
 
@@ -2769,6 +2856,7 @@ public class MainActivity extends Activity {
     EditText note = new EditText(this);
     note.setHint("Answer or completion details");
     note.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+    note.setTypeface(getResources().getFont(R.font.game_text));
     note.setFilters(
         new android.text.InputFilter[] {new android.text.InputFilter.LengthFilter(500)});
     new AlertDialog.Builder(this)
@@ -2802,7 +2890,6 @@ public class MainActivity extends Activity {
 
   private void attachProof(Uri uri) {
     if (!session.code().equals(proofRoom) || proofTask == -1) return;
-    final String curse = proofCurse;
     final int index = proofTask;
     final String note = proofNote;
     action(
@@ -2837,8 +2924,7 @@ public class MainActivity extends Activity {
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Submit", (d, w) -> {
                   if (!session.code().equals(proofRoom)) return;
-                  if (index == -2) curseAction(curse, "photo", j.optString("photo"));
-                  else sendTask(index, note, j.optString("photo"));
+                  sendTask(index, note, j.optString("photo"));
                 })
                 .show());
   }
@@ -2947,10 +3033,23 @@ public class MainActivity extends Activity {
         });
   }
 
-  private Dialog popup, pendingDialog;
+  private Dialog popup, pendingDialog, reviewDialog;
+  private String reviewId;
+  private CardDialog separationDialog;
+  private long separationOrder;
+  private TextView separationCountdown;
+  private JSONObject queuedWheel;
+
+  private boolean pendingReview(JSONObject s, String id) {
+    JSONArray reviews = array(s, "review_claims");
+    for (int i = 0; i < reviews.length(); i++)
+      if (id.equals(reviews.optJSONObject(i).optString("id"))) return true;
+    return false;
+  }
   private String pendingId;
 
   private final class CardDialog extends Dialog {
+    java.util.function.Consumer<JSONObject> refreshFreeze;
     final LinearLayout deck = new LinearLayout(MainActivity.this);
 
     CardDialog(String title, int accent) {
@@ -2983,7 +3082,7 @@ public class MainActivity extends Activity {
       }
       getWindow().setLayout(Math.min(getResources().getDisplayMetrics().widthPixels - dp(48), dp(440)),
           WindowManager.LayoutParams.WRAP_CONTENT);
-      popup = this;
+      if (this != cheeseDialog) popup = this;
     }
   }
 
@@ -3016,18 +3115,16 @@ public class MainActivity extends Activity {
     String key = cardKey(m);
     if (curse && m.optString("kind").equals("task curse"))
       add(result, text("Get off at the next safe stop. Complete the task in Inventory before using transport.", 15, AMBER, true), 8);
-    if (curse && m.optString("name").equals("Say Cheese"))
-      add(result, text("Share your photo from Inventory.", 15, AMBER, true), 8);
     String freeze = curse ? m.optString("freeze_id") : "";
-    boolean start = waitingForFreeze(s, freeze);
-    if (start) add(result, text("Move somewhere safe first. Acknowledging starts the team timer and GPS checks.", 15, AMBER, true), 8);
+    TextView freezeStatus = text("", 15, AMBER, true);
+    if (!freeze.isEmpty()) add(result, freezeStatus, 8);
     Runnable finishNotice = () -> {
       session.p.edit().putBoolean(key, true).apply();
       d.dismiss();
       notifyPlayers(session.state());
     };
-    btn(result, start ? "Safely stopped / start timer" : curse ? "I understand" : "Continue", true, () -> {
-      if (!waitingForFreeze(session.state(), freeze)) {
+    Button confirm = btn(result, curse ? "I understand" : "Continue", true, () -> {
+      if (freezeDeadline(session.state(), freeze) != 0) {
         finishNotice.run();
         return;
       }
@@ -3040,6 +3137,18 @@ public class MainActivity extends Activity {
             showGame();
           });
     });
+    if (!freeze.isEmpty()) {
+      d.refreshFreeze = state -> {
+        long until = freezeDeadline(state, freeze);
+        long now = state.optLong("server_time") + Math.max(0, System.currentTimeMillis() - session.lastSuccess());
+        confirm.setText(until == 0 ? "Team safely stopped / start timer" : "I understand");
+        freezeStatus.setText(until == 0
+            ? "Wait until everyone is safely stopped. One confirmation starts the timer and GPS checks for the whole team."
+            : until > now ? "Team freeze in progress. Stay safely stopped for " + time((until - now + 999) / 1000)
+            : "This team freeze has ended.");
+      };
+      d.refreshFreeze.accept(s);
+    }
     if (wheel != null) {
       result.setVisibility(View.INVISIBLE);
       ui.postDelayed(() -> result.setVisibility(View.VISIBLE), 2000);
@@ -3047,18 +3156,76 @@ public class MainActivity extends Activity {
     d.show();
   }
 
-  private boolean waitingForFreeze(JSONObject state, String id) {
+  // -1 means inactive, 0 means waiting for the first teammate to start.
+  private long freezeDeadline(JSONObject state, String id) {
     if (id.isEmpty() || !(state.optString("phase").equals("playing")
-        || state.optString("phase").equals("head_start"))) return false;
+        || state.optString("phase").equals("head_start"))) return -1;
     JSONArray curses = array(state.optJSONObject("economy"), "curses");
     for (int i = 0; i < curses.length(); i++) {
       JSONObject c = curses.optJSONObject(i);
-      if (id.equals(c.optString("id"))) return c.optLong("until") == 0;
+      if (id.equals(c.optString("id"))) return c.optLong("until");
     }
-    return false;
+    return -1;
+  }
+
+  private CardDialog cheeseDialog;
+  private TextView cheeseCountdown;
+  private String cheeseId = "", cameraRoom = "", cameraCurse = "";
+  private JSONObject cheesePreview;
+
+  // Follow the team's live curse, not historical notices. Another teammate can resolve it.
+  private boolean requireCheesePhoto(JSONObject s, long now) {
+    JSONArray curses = array(s.optJSONObject("economy"), "curses");
+    JSONObject active = null;
+    boolean playing = ("playing".equals(s.optString("phase")) || "head_start".equals(s.optString("phase")))
+        && !"eliminated".equals(s.optString("role")) && !"survived".equals(s.optString("role"));
+    for (int i = 0; playing && i < curses.length(); i++) {
+      JSONObject c = curses.optJSONObject(i);
+      if ("Say Cheese".equals(c.optString("name")) && c.optLong("until") > now) {
+        active = c;
+        break;
+      }
+    }
+    String id = active == null ? "" : active.optString("id");
+    if (!id.equals(cheeseId)) {
+      if (cheeseDialog != null) cheeseDialog.dismiss();
+      cheeseDialog = null;
+      cheeseId = id;
+      cheesePreview = null;
+    }
+    if (active == null || id.isEmpty()) return false;
+    if (!resumed || busy) return true;
+    if (cheeseDialog == null) {
+      cheeseDialog = new CardDialog("Say Cheese!", AMBER);
+      LinearLayout deck = cheeseDialog.deck;
+      cheeseCountdown = text("", 16, AMBER, true);
+      add(deck, cheeseCountdown, 8);
+      add(deck, text("Your team must take a photo now. Only seekers will see it. Keep people and private details out of the frame.",
+          16, WHITE, false), 8);
+      if (cheesePreview != null) {
+        add(deck, photoView(cheesePreview), 10);
+        btn(deck, "Share with seekers", true, () -> {
+          if (!busy && id.equals(cheeseId) && session.code().equals(cameraRoom))
+            curseAction(id, "photo", cheesePreview.optString("photo"));
+        });
+      }
+      btn(deck, cheesePreview == null ? "Take photo now" : "Retake photo", cheesePreview == null, () -> {
+        if (busy || !id.equals(cheeseId)) return;
+        cameraCurse = id;
+        cameraRoom = session.code();
+        openCamera(CHEESE_CAMERA);
+      });
+      cheeseDialog.show();
+    }
+    cheeseCountdown.setText("Time left  " + time((active.optLong("until") - now + 999) / 1000));
+    return true;
   }
 
   private void notifyPlayers(JSONObject s) {
+    if (popup instanceof CardDialog && popup.isShowing()) {
+      CardDialog dialog = (CardDialog) popup;
+      if (dialog.refreshFreeze != null) dialog.refreshFreeze.accept(s);
+    }
     JSONObject eco = s.optJSONObject("economy");
     JSONObject offer = eco == null ? null : eco.optJSONObject("offer");
     String phase = s.optString("phase"), role = s.optString("role");
@@ -3068,52 +3235,90 @@ public class MainActivity extends Activity {
       pendingDialog.dismiss();
       pendingDialog = null;
     }
-    if (!resumed || busy || popup != null && popup.isShowing()) return;
-    if (eco != null) {
-      JSONArray history = array(eco, "messages");
-      for (int i = 0; i < history.length(); i++) {
-        JSONObject m = history.optJSONObject(i);
-        if (m.optBoolean("acknowledge") && m.optInt("target") == s.optInt("team")
-            && !session.p.getBoolean(cardKey(m), false)) {
-          cardNotice(s, m, null);
-          return;
-        }
-      }
-      if (offer != null) {
-        revealDraw(offer, eco);
-        return;
-      }
-      JSONObject last = history.optJSONObject(history.length() - 1);
-      if (last != null && !session.p.getBoolean(cardKey(last), false)) {
-        cardNotice(s, last, null);
-        return;
+    if (reviewDialog != null && !pendingReview(s, reviewId)) {
+      reviewDialog.dismiss();
+      getSystemService(NotificationManager.class).cancel(reviewId, 23);
+      reviewDialog = null;
+    }
+    JSONObject warning = s.optJSONObject("separation_warning");
+    long now = s.optLong("server_time") + Math.max(0, System.currentTimeMillis() - session.lastSuccess());
+    long left = warning == null ? 0 : warning.optLong("deadline") - now;
+    if (separationDialog != null) {
+      if (left <= 0 || warning.optLong("order") != separationOrder || !separationDialog.isShowing()) {
+        separationDialog.dismiss();
+        separationDialog = null;
+        separationCountdown = null;
+      } else {
+        separationCountdown.setText("Time left  " + time((left + 999) / 1000));
       }
     }
+    if (requireCheesePhoto(s, now)) return;
+    if (!resumed || busy || popup != null && popup.isShowing()) return;
 
-    JSONArray alerts = array(s, "alerts");
-    String key = "alerts" + session.code();
-    int seen = session.p.getInt(key, 0);
-    if (seen < alerts.length()) {
-      StringBuilder info = new StringBuilder();
-      for (int i = seen; i < alerts.length(); i++)
-        info.append(alerts.optJSONObject(i).optString("text")).append("\n");
-      popup =
-          new AlertDialog.Builder(this)
-              .setTitle("Player status")
-              .setMessage(info)
-              .setPositiveButton("OK", null)
-              .show();
-      session.p.edit().putInt(key, alerts.length()).apply();
-      return;
+    // Rebuild from the current snapshot so resolved catches vanish even while queued.
+    java.util.TreeMap<Long, Runnable> queue = new java.util.TreeMap<>();
+    String warningKey = "separation-seen-" + session.code();
+    if (left > 0 && session.p.getLong(warningKey, -1) != warning.optLong("order")) {
+      long order = warning.optLong("order");
+      queue.put(order, () -> {
+        separationOrder = order;
+        CardDialog dialog = new CardDialog(warning.optBoolean("final")
+            ? "Final minute away from leader" : "Too far from team leader", AMBER);
+        separationDialog = dialog;
+        add(dialog.deck, text("Return safely to within 20 m of your team leader. Staying outside "
+            + "that range for over five minutes eliminates you.", 16, WHITE, false), 12);
+        separationCountdown = text("Time left  " + time((left + 999) / 1000), 20, AMBER, true);
+        add(dialog.deck, separationCountdown, 12);
+        btn(dialog.deck, "I understand", true, () -> {
+          session.p.edit().putLong(warningKey, order).apply();
+          getSystemService(NotificationManager.class).cancel(GameService.SEPARATION);
+          dialog.dismiss();
+        });
+        dialog.show();
+      });
     }
     JSONArray reviews = array(s, "review_claims");
     for (int i = 0; i < reviews.length(); i++) {
       JSONObject claim = reviews.optJSONObject(i);
       if (!session.p.getBoolean("shown" + claim.optString("id"), false)) {
-        openReview(claim);
-        return;
+        queue.putIfAbsent(claim.optLong("order", 0), () -> openReview(claim));
       }
     }
+    JSONArray history = array(eco, "messages");
+    for (int i = 0; i < history.length(); i++) {
+      JSONObject m = history.optJSONObject(i);
+      if (session.p.getBoolean(cardKey(m), false)) continue;
+      if ("Say Cheese".equals(m.optString("name")) && m.optBoolean("acknowledge")
+          && m.optInt("target") == s.optInt("team")) continue;
+      queue.putIfAbsent(m.optLong("order", 1), () -> {
+        JSONObject wheel = null;
+        if (queuedWheel != null && queuedWheel.optJSONObject("outcome").optString("id").equals(m.optString("id"))) {
+          wheel = queuedWheel;
+          queuedWheel = null;
+        }
+        cardNotice(s, m, wheel);
+      });
+    }
+    if (offer != null) {
+      JSONObject choice = offer;
+      queue.putIfAbsent(choice.optLong("order", 2), () -> revealDraw(choice, eco));
+    }
+    JSONArray alerts = array(s, "alerts");
+    String key = "alerts" + session.code();
+    int seen = session.p.getInt(key, 0);
+    if (seen < alerts.length()) {
+      JSONObject alert = alerts.optJSONObject(seen);
+      queue.putIfAbsent(alert.optLong("order", 3), () -> {
+        CardDialog dialog = new CardDialog("Player status", AMBER);
+        add(dialog.deck, text(alert.optString("text"), 16, WHITE, false), 10);
+        btn(dialog.deck, "I understand", true, () -> {
+          session.p.edit().putInt(key, seen + 1).apply();
+          dialog.dismiss();
+        });
+        dialog.show();
+      });
+    }
+    if (!queue.isEmpty()) queue.firstEntry().getValue().run();
   }
 
   private void roster(LinearLayout p, JSONObject t) {
@@ -3210,8 +3415,8 @@ public class MainActivity extends Activity {
                   .setTitle("Photograph " + names.get(w) + "?")
                   .setMessage(
                       "Photograph only the consenting participant you found in person. All"
-                          + " participating teams can review the photo. Any team can reject it;"
-                          + " unanswered votes approve after five minutes.")
+                          + " participating teams can see the photo. The first approval or rejection from another team"
+                          + " decides the catch. It is approved after five minutes without a response.")
                   .setNegativeButton("Cancel", null)
                   .setPositiveButton("Open camera", (x, y) -> launchCamera(target))
                   .show();
@@ -3232,6 +3437,14 @@ public class MainActivity extends Activity {
       captureTargetEpoch = t.optInt("role_epoch", -1);
       captureRoom = session.code();
       captureTime = System.currentTimeMillis();
+      openCamera(CAPTURE);
+    } catch (Exception e) {
+      error("Could not open camera: " + e.getMessage());
+    }
+  }
+
+  private void openCamera(int request) {
+    try {
       File f = new File(getCacheDir(), "catch.jpg");
       if (f.exists()) f.delete();
       Intent intent = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
@@ -3239,7 +3452,7 @@ public class MainActivity extends Activity {
       intent.setClipData(ClipData.newRawUri("Catch photo", CatchPhotoProvider.URI));
       intent.addFlags(
           Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
-      startActivityForResult(intent, CAPTURE);
+      startActivityForResult(intent, request);
     } catch (Exception e) {
       error("Could not open camera: " + e.getMessage());
     }
@@ -3260,7 +3473,7 @@ public class MainActivity extends Activity {
   @Override
   protected void onActivityResult(int request, int result, Intent data) {
     super.onActivityResult(request, result, data);
-    if (request != CAPTURE) {
+    if (request != CAPTURE && request != CHEESE_CAMERA) {
       if (result == RESULT_OK && data != null && data.getData() != null) {
         Uri uri = data.getData();
         if (request == IMPORT) importLobby(uri);
@@ -3278,6 +3491,24 @@ public class MainActivity extends Activity {
     }
     if (result != RESULT_OK) {
       file.delete();
+      return;
+    }
+    if (request == CHEESE_CAMERA) {
+      String id = cameraCurse, room = cameraRoom;
+      action(() -> {
+        try {
+          return new JSONObject().put("photo", android.util.Base64.encodeToString(
+              compressPhoto(loadPhoto(file, data)), android.util.Base64.NO_WRAP));
+        } finally {
+          file.delete();
+        }
+      }, preview -> {
+        if (!session.code().equals(room) || !id.equals(cheeseId)) return;
+        cheesePreview = preview;
+        if (cheeseDialog != null) cheeseDialog.dismiss();
+        cheeseDialog = null;
+        updateGame();
+      });
       return;
     }
     final int target = captureTarget,
@@ -3408,11 +3639,22 @@ public class MainActivity extends Activity {
   }
 
   private void reviewCatch(String id, boolean accept) {
-    try {
-      roomAction("catch/decision", new JSONObject().put("id", id).put("accept", accept));
-    } catch (Exception e) {
-      error(e.getMessage());
-    }
+    if (busy || !pendingReview(session.state(), id)) return;
+    String code = session.code(), token = session.token(), base = session.base();
+    action(() -> {
+      String path = "/rooms/" + code;
+      try {
+        return Api.call(base, "POST", path + "/catch/decision", token,
+            new JSONObject().put("id", id).put("accept", accept));
+      } catch (Api.Failure e) {
+        if (e.status != 409) throw e;
+        // A competing reviewer or the deadline may have resolved it first.
+        return Api.call(base, "GET", path + "/state", token, null);
+      }
+    }, result -> {
+      session.save(token, result);
+      showGame();
+    });
   }
 
   private void roomAction(String endpoint, JSONObject data) {
@@ -3427,7 +3669,7 @@ public class MainActivity extends Activity {
           JSONObject wheel = r.optJSONObject("wheel");
           r.remove("wheel");
           session.save(token, r);
-          if (wheel != null && resumed) cardNotice(r, wheel.optJSONObject("outcome"), wheel);
+          if (wheel != null) queuedWheel = wheel;
           showGame();
         });
   }

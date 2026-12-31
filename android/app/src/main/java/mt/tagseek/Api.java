@@ -21,8 +21,9 @@ final class Api {
       throw new Failure(
           409,
           health.optInt("version") > 5
-              ? "Install the latest Tag & Seek APK to play."
+              ? "Install the latest Pixelbound APK to play."
               : "The server needs the v5 backend update.");
+    if (!health.optBoolean("ok", false)) throw new Failure(503, STARTING);
     return health;
   }
 

@@ -12,6 +12,7 @@ import org.json.JSONObject;
 public class GameService extends Service implements LocationListener {
   static volatile boolean running = false;
   private static final String CHANNEL = "tagseek_tracking", ALERTS = "tagseek_alerts";
+  static final int SEPARATION = 25;
   private ScheduledExecutorService scheduler;
   private LocationManager manager;
   private volatile Location fix;
@@ -50,7 +51,7 @@ public class GameService extends Service implements LocationListener {
       running = true;
       active = true;
       PowerManager power = (PowerManager) getSystemService(POWER_SERVICE);
-      wake = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "TagSeek:game");
+      wake = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Pixelbound:game");
       wake.setReferenceCounted(false);
       wake.acquire(24 * 60 * 60 * 1000L);
       manager = (LocationManager) getSystemService(LOCATION_SERVICE);
@@ -103,7 +104,7 @@ public class GameService extends Service implements LocationListener {
             new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
     return new Notification.Builder(this, CHANNEL)
-        .setContentTitle("Tag & Seek · GPS active")
+        .setContentTitle("Pixelbound · GPS active")
         .setContentText(status)
         .setSmallIcon(android.R.drawable.ic_menu_mylocation)
         .setContentIntent(open)
@@ -141,6 +142,8 @@ public class GameService extends Service implements LocationListener {
       } else result = Api.call(base, "GET", path + "/state", token, null);
       if (!active) return;
       session.save(token, result);
+      if (!token.equals(session.token())) return;
+      result = session.state();
       String phase = result.optString("phase");
       JSONObject event = result.optJSONObject("event");
       String eventId = event != null ? event.optString("id") : "";
@@ -158,7 +161,7 @@ public class GameService extends Service implements LocationListener {
             22,
             new Notification.Builder(this, ALERTS)
                 .setSmallIcon(android.R.drawable.ic_dialog_info)
-                .setContentTitle("Tag & Seek")
+                .setContentTitle("Pixelbound")
                 .setContentText(event.optString("text"))
                 .setStyle(new Notification.BigTextStyle().bigText(event.optString("text")))
                 .setContentIntent(open)
@@ -171,6 +174,30 @@ public class GameService extends Service implements LocationListener {
               3,
               new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
               PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+      JSONObject warning = result.optJSONObject("separation_warning");
+      String warningKey = "separation-notified-" + code;
+      if (warning == null) {
+        if (session.p.contains(warningKey)) {
+          notifications.cancel(SEPARATION);
+          session.p.edit().remove(warningKey).apply();
+        }
+      } else if (session.p.getLong(warningKey, -1) != warning.optLong("order")
+          && session.p.getLong("separation-seen-" + code, -1) != warning.optLong("order")) {
+        long left = warning.optLong("deadline") - result.optLong("server_time");
+        if (left > 0) {
+          String body = "Return safely to within 20 m of your team leader to avoid elimination.";
+          notifications.notify(SEPARATION, new Notification.Builder(this, ALERTS)
+              .setSmallIcon(android.R.drawable.ic_dialog_alert)
+              .setContentTitle(warning.optBoolean("final") ? "Final minute away from leader" : "Too far from team leader")
+              .setContentText(body)
+              .setStyle(new Notification.BigTextStyle().bigText(body))
+              .setWhen(System.currentTimeMillis() + left)
+              .setUsesChronometer(true).setChronometerCountDown(true)
+              .setTimeoutAfter(left).setVisibility(Notification.VISIBILITY_PRIVATE)
+              .setContentIntent(details).setAutoCancel(true).build());
+          session.p.edit().putLong(warningKey, warning.optLong("order")).apply();
+        }
+      }
       JSONObject economy = result.optJSONObject("economy");
       org.json.JSONArray flags = economy == null ? null : economy.optJSONArray("movement_flags");
       if (flags != null && flags.length() > 0) {
@@ -190,19 +217,25 @@ public class GameService extends Service implements LocationListener {
       }
       org.json.JSONArray reviews = result.optJSONArray("review_claims");
       if (reviews != null) {
+        java.util.HashSet<String> pending = new java.util.HashSet<>();
+        for (int i = 0; i < reviews.length(); i++)
+          pending.add(reviews.getJSONObject(i).getString("id"));
+        for (android.service.notification.StatusBarNotification n : notifications.getActiveNotifications())
+          if (n.getId() == 23 && !pending.contains(n.getTag()))
+            notifications.cancel(n.getTag(), 23);
         for (int i = 0; i < reviews.length(); i++) {
           JSONObject review = reviews.getJSONObject(i);
           String id = review.getString("id");
           if (session.p.getBoolean("notified" + id, false)) continue;
           session.p.edit().putBoolean("notified" + id, true).apply();
-          if (!review.optBoolean("can_vote")) continue;
+          if (!review.optBoolean("can_vote") || review.optInt("submitted_by") == result.optInt("team")) continue;
           notifications.notify(
               id,
               23,
               new Notification.Builder(this, ALERTS)
                   .setSmallIcon(android.R.drawable.ic_menu_camera)
                   .setContentTitle("Catch photo ready")
-                  .setContentText("Tap to review before the five-minute deadline.")
+                  .setContentText("The first approval or rejection decides the catch.")
                   .setTimeoutAfter(
                       Math.max(1000, review.getLong("expires_at") - result.getLong("server_time")))
                   .setContentIntent(details)
@@ -266,6 +299,7 @@ public class GameService extends Service implements LocationListener {
       } catch (Exception ignored) {
       }
     if (wake != null && wake.isHeld()) wake.release();
+    notifications.cancel(SEPARATION);
     stopForeground(STOP_FOREGROUND_REMOVE);
     super.onDestroy();
   }
