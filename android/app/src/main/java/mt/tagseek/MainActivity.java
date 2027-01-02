@@ -2380,7 +2380,8 @@ public class MainActivity extends Activity {
     if (inventory.length() == 0) add(aux, text("No cards held", 14, MUTED, false), 4);
     for (int i = 0; i < inventory.length(); i++) {
       JSONObject card = inventory.optJSONObject(i);
-      LinearLayout p = card.optString("kind").equals("bonus") ? inventoryBonus(card) : cardPanel(card);
+      LinearLayout p = card.optString("kind").equals("bonus") || cardArt(card.optString("name")) != 0
+          ? inventoryCard(card) : cardPanel(card);
       JSONArray targets = array(card, "targets");
       String name = card.optString("name");
       boolean ready = canPlay && card.optBoolean("ready", true);
@@ -2552,20 +2553,46 @@ public class MainActivity extends Activity {
     dialog.show();
   }
 
-  private int bonusArt(String name) {
+  private int cardArt(String name) {
     switch (name) {
       case "Cleanse": return R.drawable.cleanse;
       case "Golden Ticket": return R.drawable.golden_ticket;
       case "Radar Pulse": return R.drawable.radar_pulse;
+      case "Frozen I": return R.drawable.frozen;
+      case "Frozen II": return R.drawable.frozen_2;
+      case "Trojan Horse": return R.drawable.trojan_horse;
       default: return 0;
     }
   }
 
-  private ImageView bonusIcon(int art, int size) {
-    ImageView icon = new ImageView(this);
+  private final android.util.SparseArray<Bitmap> cardImages = new android.util.SparseArray<>();
+
+  // Measure visible pixels once so uneven transparent margins don't shift the icons.
+  private Bitmap cardImage(int art) {
+    Bitmap cached = cardImages.get(art);
+    if (cached != null) return cached;
     BitmapFactory.Options options = new BitmapFactory.Options();
-    options.inSampleSize = size <= 64 ? 4 : 2;
-    icon.setImageBitmap(BitmapFactory.decodeResource(getResources(), art, options));
+    options.inSampleSize = 2;
+    Bitmap source = BitmapFactory.decodeResource(getResources(), art, options);
+    int w = source.getWidth(), h = source.getHeight();
+    int[] row = new int[w];
+    Rect bounds = new Rect();
+    for (int y = 0; y < h; y++) {
+      source.getPixels(row, 0, w, 0, y, w, 1);
+      for (int x = 0; x < w; x++)
+        if (Color.alpha(row[x]) > 32) bounds.union(x, y, x + 1, y + 1);
+    }
+    Bitmap image = bounds.isEmpty() ? source :
+        Bitmap.createBitmap(source, bounds.left, bounds.top, bounds.width(), bounds.height());
+    cardImages.put(art, image);
+    return image;
+  }
+
+  private ImageView cardIcon(int art, int size) {
+    ImageView icon = new ImageView(this);
+    icon.setImageBitmap(cardImage(art));
+    int inset = dp(size / 12f);
+    icon.setPadding(inset, inset, inset, inset);
     icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
     LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(size), dp(size));
     params.gravity = Gravity.CENTER;
@@ -2573,27 +2600,29 @@ public class MainActivity extends Activity {
     return icon;
   }
 
-  private LinearLayout inventoryBonus(JSONObject card) {
+  private LinearLayout inventoryCard(JSONObject card) {
     String name = card.optString("name");
-    int art = bonusArt(name);
+    int art = cardArt(name);
+    int accent = "bonus".equals(card.optString("kind")) ? TEAL : AMBER;
     LinearLayout p = panel();
     add(aux, p, 8);
     LinearLayout header = new LinearLayout(this);
     header.setGravity(Gravity.CENTER_VERTICAL);
-    if (art != 0) header.addView(bonusIcon(art, 64));
+    if (art != 0) header.addView(cardIcon(art, 64));
     LinearLayout labels = new LinearLayout(this);
     labels.setOrientation(LinearLayout.VERTICAL);
     if (art != 0) labels.setPadding(dp(12), 0, 0, 0);
     add(labels, text(name + " ×" + card.optInt("quantity", 1), 18, WHITE, true), 0);
-    add(labels, text(card.optString("rarity").toUpperCase(Locale.ROOT) + " / BONUS", 13, TEAL, true), 3);
+    add(labels, text((card.optString("rarity") + " / " + card.optString("kind")).toUpperCase(Locale.ROOT),
+        13, accent, true), 3);
     add(labels, text("Tap for details", 14, MUTED, false), 3);
     header.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
     add(p, header, 0);
     p.setFocusable(true);
     p.setOnClickListener(v -> {
-      CardDialog details = new CardDialog(name, TEAL);
+      CardDialog details = new CardDialog(name, accent);
       details.setCancelable(true);
-      if (art != 0) details.deck.addView(bonusIcon(art, 148));
+      if (art != 0) details.deck.addView(cardIcon(art, 148));
       add(details.deck, text(card.optString("description"), 17, WHITE, false), 12);
       btn(details.deck, "Close", false, details::dismiss);
       details.show();
@@ -2609,6 +2638,8 @@ public class MainActivity extends Activity {
 
   private LinearLayout cardFace(JSONObject card) {
     LinearLayout p = panel();
+    int art = cardArt(card.optString("name"));
+    if (art != 0) p.addView(cardIcon(art, 64));
     add(p, text(card.optString("name") + (card.has("quantity") ? " x" + card.optInt("quantity") : ""),
         18, WHITE, true), 0);
     add(p, text(card.optString("rarity").toUpperCase(Locale.ROOT) + " / " + card.optString("kind"),
